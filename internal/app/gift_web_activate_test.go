@@ -308,7 +308,7 @@ func TestGiftWebActivate_RepeatOtherAndOrder(t *testing.T) {
 			t.Fatalf("Telegram-активация: попыток %d, записей %d, пользователей %d", attempts, writes, users)
 		}
 
-		repeat := pressGiftActivate(t, a, fm, winner, code)
+		repeat := openGiftScreenFor(t, a, fm, winner, code)
 		requireGiftScreenText(t, repeat, "Вы уже получили подарок", "Подписка до "+gwaUntil+".")
 
 		resp := giftWebActivateHTTP(t, base, token, code)
@@ -547,7 +547,7 @@ func TestGiftWebActivate_RefusalsFailureAndChecking(t *testing.T) {
 		if att, err := st.GiftAttempt(ctx, code); err != nil || att == nil || att.State != model.GiftAttemptUncertain {
 			t.Fatalf("попытка после потери ответа: %+v err=%v", att, err)
 		}
-		if inv, err := st.GetInvite(ctx, code); err != nil || inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != 0 {
+		if inv, err := st.GetInvite(ctx, code); err != nil || inv == nil || inv.GiftState != model.GiftStateAvailable || inv.GiftRecipient != 0 {
 			t.Fatalf("подарок после потери ответа: %+v err=%v", inv, err)
 		}
 		_, preview := giftHTTPJSON(t, http.MethodGet, base+"/api/cabinet/gift?inv="+code, "", "", http.StatusOK)

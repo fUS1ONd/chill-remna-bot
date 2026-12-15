@@ -727,6 +727,7 @@ function render(me,menu,sub,plans){
     if(sub.sub_url)h+='<div class="card"><div class="linkbox" style="margin-top:0"><div class="lab">Ссылка подписки</div><div class="mono">'+esc(sub.sub_url)+'</div></div></div>';
     if(sub.sub_url){h+='<div class="btnrow"><button class="btn" onclick="openConnect()">'+IC.download+'Подключить</button>'+
       '<button class="btn sec" onclick="copy(\''+jsq(sub.sub_url)+'\')">'+IC.copy+'Скопировать ссылку</button></div>';}
+    h+=trafficCard(sub);
     h+=devicesBlock(sub);
     h+='<button class="btn sec" onclick="askResetDevices(this)">'+IC.device+'Сбросить устройства</button>';
     h+=autoPayBlock();
@@ -1919,16 +1920,21 @@ async function renderGiftScreen(dto,code){
   var state=(dto&&dto.state)||'invalid';
   var deadline=(dto&&dto.deadline)||STATE.giftDeadline||'';
   if(dto&&dto.deadline)STATE.giftDeadline=dto.deadline;
+  var outcome=(dto&&dto.outcome)||'';
+  if(!outcome&&dto&&!dto.loading&&state==='checking'&&TOKEN)outcome='checking';
+  var outcomeHTML=outcome?giftOutcomeHTML({outcome:outcome,until:(dto&&dto.until)||'',deadline:deadline}):'';
   PAGE=null;
   setBack(null);
   balchip.style.display='none';balchip.innerHTML='';
   var acct=null;
-  if(WEB&&TOKEN&&state==='available'){
+  if(!outcomeHTML&&WEB&&TOKEN&&state==='available'){
     try{acct=await api('/api/cabinet/account');STATE.acct=acct;}
     catch(e){if(e&&e.status===401){clearToken();}}
   }
   var h='<div class="stagger"><div class="authwrap">';
-  if(WEB&&state==='available'&&TOKEN&&acct){
+  if(outcomeHTML){
+    h+=outcomeHTML;
+  }else if(WEB&&state==='available'&&TOKEN&&acct){
     var email=acct.email||'';
     var tgOnly=!!(acct.tg_linked&&!acct.email);
     var just=!!STATE.giftJustVerified;STATE.giftJustVerified=false;
@@ -1977,7 +1983,7 @@ async function renderGiftScreen(dto,code){
   h+='</div></div>';
   NOFX=true;
   view(h,null);
-  if(state==='available'&&!TOKEN){
+  if(!outcomeHTML&&state==='available'&&!TOKEN){
     var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
     if(!document.getElementById('lemail'))return;
     mountChat(cfg.chat_src);
@@ -1997,16 +2003,17 @@ async function giftResend(el){
     await renderGiftScreen({state:'available'},STATE.giftCode);
   }catch(e){haptic('err');toast(e.message||'Не удалось отправить','err');busy(el,false);}
 }
-async function giftActivate(el){
+async function giftActivate(el,statusCheck){
   haptic('tap');busy(el,true);
+  if(statusCheck)await renderGiftScreen({state:'checking',outcome:'status_checking'},STATE.giftCode);
   try{
     var r=await post('/api/cabinet/gift/activate',{code:STATE.giftCode||''});
-    if(r&&r.state&&r.state!=='available'){
-      STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
-      await renderGiftScreen(r,STATE.giftCode);return;
+    STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
+    if(r&&!r.outcome&&r.state&&r.state!=='available')r.outcome=r.state;
+    if(r&&(r.outcome==='gift_activated'||r.outcome==='already_owned')){
+      lsSet('cab_start',null);
     }
-    var f=document.getElementById('giftFeedback');
-    if(f)f.textContent=GIFT_UI.feedbackTelegram;
+    await renderGiftScreen(r||{state:'invalid'},STATE.giftCode);
   }catch(e){
     haptic('err');
     if(e&&e.status===403&&/почт/i.test(e.message||'')){
@@ -2015,9 +2022,13 @@ async function giftActivate(el){
     }
     if(e&&e.status===401)return;
     toast(e.message||'Не удалось','err');
+    if(statusCheck){await renderGiftScreen({state:'checking',outcome:'checking'},STATE.giftCode);return;}
   }
   busy(el,false);
 }
+async function giftOpenConnect(){await boot();openConnect();}
+function giftOpenSub(){boot();}
+function giftStatusCheck(el){return giftActivate(el,true);}
 
 /* ---- вход по ссылке ---- */
 // promo_ и plan_ разбираются здесь; ref_ и inv_ — на сервере при входе.
@@ -2081,7 +2092,7 @@ async function boot(){
       else{var gs=giftStartInv(lsGet('cab_start'));if(gs!==null)giftCode=gs;}
       if(giftCode!==null){
         NOFX=true;
-        await renderGiftScreen({state:'checking'},giftCode);
+        await renderGiftScreen({state:'checking',loading:true},giftCode);
         var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
         if(!(gdto&&gdto.invite)){
           var st=(gdto&&gdto.state)||'invalid';

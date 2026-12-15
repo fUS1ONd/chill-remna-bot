@@ -752,6 +752,7 @@ function subCard(){
     else if(s.expire_at)h+='<div class="h2" style="margin-top:10px">'+esc(T('until'))+' '+esc(s.expire_at)+'</div>';
     var meta='';
     if(s.plan_title)meta+='<span>'+esc(T('plan_cur'))+': <b>'+esc(s.plan_title)+'</b></span>';
+    if(s.traffic_ok){var tu=Number(s.traffic_used)||0,tl=Number(s.traffic_limit)||0;meta+='<span>'+esc(T('traffic'))+': <b>'+esc(tl>0?gb(tu)+' / '+gb(tl):gb(tu))+'</b></span>';}
     if(s.devices_ok)meta+='<span>'+esc(T('devices'))+': <b>'+esc(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used))+'</b></span>';
     var at=addsubT(s);if(at!==null)meta+='<span>'+esc(s.addsub_name||T('addsub'))+': <b>'+esc(at)+'</b></span>';
     if(meta)h+='<div class="meta">'+meta+'</div>';
@@ -1546,16 +1547,21 @@ async function renderGiftScreen(dto,code){
   var state=(dto&&dto.state)||'invalid';
   var deadline=(dto&&dto.deadline)||STATE.giftDeadline||'';
   if(dto&&dto.deadline)STATE.giftDeadline=dto.deadline;
+  var outcome=(dto&&dto.outcome)||'';
+  if(!outcome&&dto&&!dto.loading&&state==='checking'&&TOKEN)outcome='checking';
+  var outcomeHTML=outcome?giftOutcomeHTML({outcome:outcome,until:(dto&&dto.until)||'',deadline:deadline}):'';
   STACK=[];CUR={name:'gift'};setBack(false);
   var bal=document.getElementById('bal');if(bal){bal.style.display='none';bal.innerHTML='';}
   renderSide(false);
   var acct=null;
-  if(WEB&&TOKEN&&state==='available'){
+  if(!outcomeHTML&&WEB&&TOKEN&&state==='available'){
     try{acct=await api('/api/cabinet/account');STATE.acct=acct;}
     catch(e){if(e&&e.status===401){TOKEN=null;store('cab_tok',null);}}
   }
   var h='<div class="narrow">';
-  if(WEB&&state==='available'&&TOKEN&&acct){
+  if(outcomeHTML){
+    h+=outcomeHTML;
+  }else if(WEB&&state==='available'&&TOKEN&&acct){
     var email=acct.email||'';
     var tgOnly=!!(acct.tg_linked&&!acct.email);
     var just=!!STATE.giftJustVerified;STATE.giftJustVerified=false;
@@ -1603,7 +1609,7 @@ async function renderGiftScreen(dto,code){
   }
   h+='</div>';
   view(h);
-  if(state==='available'&&!TOKEN){
+  if(!outcomeHTML&&state==='available'&&!TOKEN){
     var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
     if(!document.getElementById('le'))return;
     mountChat(cfg.chat_src);
@@ -1623,16 +1629,17 @@ async function giftResend(el){
     await renderGiftScreen({state:'available'},STATE.giftCode);
   }catch(e){haptic('err');toast(e.message||T('error'),'err');busy(el,false);}
 }
-async function giftActivate(el){
+async function giftActivate(el,statusCheck){
   haptic('tap');busy(el,true);
+  if(statusCheck)await renderGiftScreen({state:'checking',outcome:'status_checking'},STATE.giftCode);
   try{
     var r=await post('/api/cabinet/gift/activate',{code:STATE.giftCode||''});
-    if(r&&r.state&&r.state!=='available'){
-      STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
-      await renderGiftScreen(r,STATE.giftCode);return;
+    STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
+    if(r&&!r.outcome&&r.state&&r.state!=='available')r.outcome=r.state;
+    if(r&&(r.outcome==='gift_activated'||r.outcome==='already_owned')){
+      store('cab_start',null);
     }
-    var f=document.getElementById('giftFeedback');
-    if(f)f.textContent=GIFT_UI.feedbackTelegram;
+    await renderGiftScreen(r||{state:'invalid'},STATE.giftCode);
   }catch(e){
     haptic('err');
     if(e&&e.status===403&&/почт/i.test(e.message||'')){
@@ -1641,9 +1648,13 @@ async function giftActivate(el){
     }
     if(e&&e.status===401)return;
     toast(e.message||T('error'),'err');
+    if(statusCheck){await renderGiftScreen({state:'checking',outcome:'checking'},STATE.giftCode);return;}
   }
   busy(el,false);
 }
+async function giftOpenConnect(){await boot();go('connect');}
+function giftOpenSub(){boot();}
+function giftStatusCheck(el){return giftActivate(el,true);}
 
 /* ---------- вход в кабинет ---------- */
 async function renderLogin(){
@@ -1752,7 +1763,7 @@ async function boot(){
       else{var gs=giftStartInv(load('cab_start'));if(gs!==null)giftCode=gs;}
       if(giftCode!==null){
         NOFX=true;
-        await renderGiftScreen({state:'checking'},giftCode);
+        await renderGiftScreen({state:'checking',loading:true},giftCode);
         var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
         if(!(gdto&&gdto.invite)){
           var st=(gdto&&gdto.state)||'invalid';
