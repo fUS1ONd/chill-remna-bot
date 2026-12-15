@@ -7,6 +7,7 @@ import (
 
 	"remnabot/internal/i18n"
 	"remnabot/internal/model"
+	"remnabot/internal/storage"
 	"remnabot/internal/web"
 )
 
@@ -48,6 +49,13 @@ func (a *App) MiniStart(ctx context.Context, tgID int64, param, username, firstN
 			notice = stripHTMLTags(msg)
 		}
 	}
+	// Вход через кабинет с одобрением новичков админом сюда не относится:
+	// там допуск решает модерация, а не чужая ссылка.
+	if !(cabinet && a.cabinetNeedsApproval(false)) {
+		if msg, _ := a.redeemRefAccess(ctx, tgID, param); msg != "" {
+			notice = stripHTMLTags(msg)
+		}
+	}
 	if a.userBlocked(ctx, tgID) || a.MiniAccessDenied(ctx, tgID) {
 		return notice
 	}
@@ -77,14 +85,9 @@ func (a *App) ownPlanView(ctx context.Context, tgID int64, lang string) (code, n
 	if snap == nil || code == "" {
 		return "", "", false
 	}
-	p, err := a.planByCode(ctx, code)
+	p, err := a.planOrBase(ctx, code)
 	if err != nil {
 		return "", "", false
-	}
-	if p == nil && code == model.PlanCodeBase {
-		a.mu.Lock()
-		p = basePlanFrom(a.botCfg, nil)
-		a.mu.Unlock()
 	}
 	if p == nil || !p.Enabled || !planSellsAnything(p) || !a.planAccessibleFor(ctx, p, tgID) {
 		return code, "", true
@@ -139,6 +142,19 @@ func (a *App) linkPlanOpen(tgID int64, code string) {
 	m[code] = now
 }
 
+// forgetLinkPlan снимает отметки «открывал по ссылке» с тарифа у всех: после
+// перевыпуска ссылки открывший старую не должен ещё сутки покупать по ней.
+func (a *App) forgetLinkPlan(code string) {
+	a.webMu.Lock()
+	defer a.webMu.Unlock()
+	for id, m := range a.linkPlans {
+		delete(m, code)
+		if len(m) == 0 {
+			delete(a.linkPlans, id)
+		}
+	}
+}
+
 // linkPlanOpened — открывал ли человек этот тариф по ссылке недавно.
 func (a *App) linkPlanOpened(tgID int64, code string) bool {
 	a.webMu.Lock()
@@ -148,7 +164,10 @@ func (a *App) linkPlanOpened(tgID int64, code string) bool {
 }
 
 // linkSaleAllowed — можно ли продать тариф режима «по ссылке»: это свой тариф
-// человека или он открыл его ссылку.
+// человека или он открыл его ссылку. Мини-апп и кабинет требуют отметку и для
+// тарифа без перевыпуска (в отличие от кнопок чата, linkPlanGate): их API
+// продажи (miniSale) не считает попытки, и «код = допуск» сделал бы его
+// неограниченным перебором коротких кодов.
 func (a *App) linkSaleAllowed(ctx context.Context, tgID int64, code string) bool {
 	return a.userPlanCode(ctx, tgID) == code || a.linkPlanOpened(tgID, code)
 }
@@ -181,14 +200,9 @@ func (a *App) MiniPlanLink(ctx context.Context, tgID int64, code string) web.Min
 	if expireAt, locked := a.trialBuyLock(ctx, tgID); locked {
 		return web.MiniPlansDTO{Notice: stripHTMLTags(i18n.T(lang, "buy.trial_locked_plain", formatExpire(expireAt, lang)))}
 	}
-	p, err := a.planByCode(ctx, code)
+	p, err := a.planByLinkKey(ctx, code)
 	if err != nil {
 		return web.MiniPlansDTO{Notice: stripHTMLTags(i18n.T(lang, "err.storage"))}
-	}
-	if p == nil && code == model.PlanCodeBase {
-		a.mu.Lock()
-		p = basePlanFrom(a.botCfg, nil)
-		a.mu.Unlock()
 	}
 	if p == nil || !p.Enabled || !planSellsAnything(p) || !a.planAccessibleFor(ctx, p, tgID) {
 		a.planLinkFail(tgID)
@@ -200,12 +214,15 @@ func (a *App) MiniPlanLink(ctx context.Context, tgID int64, code string) web.Min
 		return unknown
 	}
 	a.linkPlanOpen(tgID, p.Code)
+	if p.IsTraffic() {
+		return web.MiniPlansDTO{Traffic: []web.MiniPlanDTO{pd}}
+	}
 	return web.MiniPlansDTO{Plans: []web.MiniPlanDTO{pd}}
 }
 
-// MiniWallet — кошелёк: баланс и доступно ли пополнение.
-func (a *App) MiniWallet(ctx context.Context, tgID int64) web.MiniWalletDTO {
-	return web.MiniWalletDTO{TopUpOn: a.topUpEnabled() && !a.subPerpetual(ctx, tgID), BalanceK: a.userBalance(ctx, tgID)}
+// MiniWallet — кошелёк: баланс и доступно ли пополнение в этом месте.
+func (a *App) MiniWallet(ctx context.Context, tgID int64, web_ bool) web.MiniWalletDTO {
+	return web.MiniWalletDTO{TopUpOn: a.topUpOpen(web_) && !a.subPerpetual(ctx, tgID), BalanceK: a.userBalance(ctx, tgID)}
 }
 
 // MiniPayCheck — «Проверить оплату» из мини-аппа и кабинета: незакрытые счета
@@ -247,18 +264,26 @@ func (a *App) MiniPayCheck(ctx context.Context, tgID, sinceUnix int64) web.MiniP
 	// Оплаты до восстановления базы сверка кладёт в список админу — его
 	// нужно отправить, как в обычном проходе.
 	defer a.flushReview(rctx)
-	for i := range list {
-		pi := &list[i]
-		if !busy {
-			// Сверка сама закрывает уже оплаченный счёт и добивает недошедший.
-			a.reconcileInvoice(rctx, st, pi)
-		}
-		if done, _ := st.PaymentByExtID(rctx, pi.ExtID); done {
-			dto.Paid = true
+	check := func(q storage.Storage, list []model.PendingInvoice) {
+		for i := range list {
+			pi := &list[i]
+			if !busy {
+				// Сверка сама закрывает уже оплаченный счёт и добивает недошедший.
+				a.reconcileInvoice(rctx, q, pi)
+			}
+			if done, _ := st.PaymentByExtID(rctx, pi.ExtID); done {
+				dto.Paid = true
+			}
 		}
 	}
+	check(st, list)
+	tlist, _ := st.ListUserTraffic(rctx, tgID, since, payCheckMax)
+	check(trafficQueue{st}, tlist)
 	if left, err := st.ListUserPending(rctx, tgID, since, payCheckMax); err == nil {
 		dto.Pending = len(left)
+	}
+	if left, err := st.ListUserTraffic(rctx, tgID, since, payCheckMax); err == nil {
+		dto.Pending += len(left)
 	}
 	// Счёт, оплату которого уже провёл вебхук, закрыт и выше не виден: об
 	// оплате говорит запись платежа после выставления счёта. Метку времени

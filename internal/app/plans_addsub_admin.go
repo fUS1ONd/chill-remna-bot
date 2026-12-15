@@ -69,6 +69,9 @@ func (a *App) showPlanAddSub(ctx context.Context, chatID int64, code string) {
 	b.WriteString("\n\n")
 	b.WriteString(i18n.T(lang, "plans.addsub_terms",
 		a.planAddSubTrafficLabel(lang, p), html.EscapeString(a.planAddSubSquadsLabel(ctx, lang, p))))
+	if p.IsTraffic() {
+		b.WriteString(i18n.T(lang, "plans.addsub_reset_line", resetName(lang, p.AddSubStrategyOrDefault())))
+	}
 	if !infraOn {
 		b.WriteString("\n\n")
 		b.WriteString(i18n.T(lang, "plans.addsub_infra_off"))
@@ -96,8 +99,11 @@ func (a *App) showPlanAddSub(ctx context.Context, chatID int64, code string) {
 			btn(i18n.T(lang, "plans.btn_addsub_gb"), "pln:ast:"+code),
 			btn(i18n.T(lang, "plans.btn_addsub_squads"), "pln:asq:"+code),
 		},
-		navBack(lang, "pln:open:"+code),
 	)
+	if p.IsTraffic() {
+		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "plans.btn_as_reset"), "pln:asr:"+code)})
+	}
+	rows = append(rows, navBack(lang, "pln:open:"+code))
 	a.sendPayKB(ctx, chatID, b.String(), rows)
 }
 
@@ -197,9 +203,7 @@ func (a *App) showPlanAddSubSquads(ctx context.Context, chatID int64, code strin
 	}
 	a.getUI(chatID).planEdit = p.Code
 	back := "pln:as:" + p.Code
-	a.mu.Lock()
-	panel := a.panel
-	a.mu.Unlock()
+	panel := a.panelClient()
 	if panel == nil {
 		a.sendPayKB(ctx, chatID, i18n.T(lang, "squads.no_panel"),
 			[][]models.InlineKeyboardButton{navBack(lang, back)})
@@ -213,28 +217,11 @@ func (a *App) showPlanAddSubSquads(ctx context.Context, chatID int64, code strin
 	}
 	live := panel.LiveSquads(ctx)
 	sel := p.AddSubSquads
-	isSel := func(uuid string) bool {
-		for _, u := range sel {
-			if u == uuid {
-				return true
-			}
-		}
-		return false
-	}
 	h := planEditHash(p.Code)
-	rows := make([][]models.InlineKeyboardButton, 0, len(intSquads)+3)
-	for _, sq := range intSquads {
-		mark := "⬜"
-		if isSel(sq.UUID) {
-			mark = "✅"
-		}
-		rows = append(rows, []models.InlineKeyboardButton{
-			btn(mark+" 🏠 "+sq.Name, "plq:a:0:"+h+":"+sq.UUID),
-		})
-	}
-	gone := goneSquadRows(lang, live, sel, "",
-		func(u string) string { return "plq:a:0:" + h + ":" + u }, nil)
-	rows = append(rows, gone...)
+	rows, gone := squadPickRows(lang, live, intSquads, nil, squadPick{
+		selInt: sel,
+		intCB:  func(u string) string { return "plq:a:0:" + h + ":" + u },
+	})
 	if len(sel) > 0 {
 		rows = append(rows, []models.InlineKeyboardButton{
 			btn(i18n.T(lang, "plans.btn_addsub_sq_common"), "pln:asqc:"+p.Code),

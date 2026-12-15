@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"remnabot/internal/i18n"
 	"remnabot/internal/model"
+	"remnabot/internal/storage"
 	"remnabot/internal/yookassa"
 )
 
@@ -68,7 +70,7 @@ func (a *App) ykStart(ctx context.Context, chatID int64, save bool) {
 		a.sendHome(ctx, chatID, i18n.T(lang, "yk.no_price"))
 		return
 	}
-	if save && !a.autoPayAvailable() {
+	if save && (!a.autoPayAvailable() || s.traffic()) {
 		save = false
 	}
 	client := a.ykClient()
@@ -92,13 +94,20 @@ func (a *App) ykStart(ctx context.Context, chatID int64, save bool) {
 		}
 		currency = "RUB"
 	}
-	desc := i18n.T(lang, "yk.invoice_desc", months)
-	payURL, extID, err := a.ykCreatePayment(ctx, chatID, months, value, currency, returnURL, desc, save, a.saleSnapshot(s))
+	snap := a.saleSnapshot(s)
+	desc := planDescFor(lang, "yk.invoice_desc", snap, months)
+	if s.traffic() {
+		desc = trafficInvoiceDesc(lang, snap)
+	}
+	payURL, extID, err := a.ykCreatePayment(ctx, chatID, months, value, currency, returnURL, desc, save, snap)
 	if err != nil {
 		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "ЮKassa", err))
 		return
 	}
 	prompt := withPayNote(lang, model.PayMethodYooKassa, i18n.T(lang, "yk.pay_prompt", months, value+curSuffix(saleCur)))
+	if s.traffic() {
+		prompt = withPayNote(lang, model.PayMethodYooKassa, i18n.T(lang, "pay.prompt_traffic", desc, value+curSuffix(saleCur)))
+	}
 	if save {
 		prompt += "\n\n" + i18n.T(lang, "ap.pay_hint")
 	}
@@ -126,9 +135,7 @@ func (a *App) ykRefunded(ctx context.Context, extID string, chatID int64, pay *y
 	a.payLog(ctx, model.PayMethodYooKassa, extID, chatID, "refunded",
 		"по платежу возвращено %s — выдача не проводится", amount)
 	if a.store != nil {
-		if p, _ := a.store.PendingByExtID(ctx, extID); p != nil {
-			_ = a.store.ResolvePending(ctx, p.ID)
-		}
+		a.resolveExt(ctx, a.store, extID)
 		if err := a.store.SetPaymentStatus(ctx, extID, model.PaymentRefunded); err != nil {
 			a.log.Warn("платёж не помечен возвращённым", "err", err, "ext_id", extID)
 		}
@@ -171,50 +178,110 @@ func (a *App) onYKCheck(ctx context.Context, chatID int64, payID string) {
 		})
 		return
 	}
-	if a.store != nil {
-		if p, _ := a.store.PendingByExtID(ctx, payID); p != nil && p.Purpose == "topup" {
-			amount := pay.Amount.Value + " " + pay.Amount.Currency
-			// Гасим счёт только при успехе — см. finalizeTopUp: иначе
-			// неудачное зачисление уносит пополнение вместе со страховкой.
-			if err := a.finalizeTopUpAt(ctx, p.TelegramID, p.Kopecks, model.PayMethodYooKassa, amount, payID, pay.Captured()); err != nil {
-				a.log.Error("yookassa topup finalize", "err", err, "ext_id", payID)
-				return
-			}
-			_ = a.store.ResolvePending(ctx, p.ID)
-			return
-		}
-	}
-	payChat, _ := strconv.ParseInt(pay.Metadata["telegram_id"], 10, 64)
-	months, _ := strconv.Atoi(pay.Metadata["months"])
-	if (payChat == 0 || months == 0) && a.store != nil {
-		if p, _ := a.store.PendingByExtID(ctx, payID); p != nil {
-			if payChat == 0 {
-				payChat = p.TelegramID
-			}
-			if months == 0 {
-				months = p.Months
-			}
-		}
-	}
-	if payChat != 0 && months == 0 {
-		a.noPeriodForPayment(ctx, model.PayMethodYooKassa, payID, payChat)
-		return
-	}
-	if payChat == 0 || months == 0 {
-		// Как и в вебхуке: без metadata получатель и срок неизвестны — не
-		// угадываем (нажавшему кнопку и сроку «по умолчанию» выдавать нельзя).
+	res, err := a.settleYooKassa(ctx, pay, payID)
+	switch res {
+	case ykTopUpFailed:
+		a.log.Error("yookassa topup finalize", "err", err, "ext_id", payID)
+	case ykNoMeta:
+		// Без metadata получатель и срок неизвестны — не угадываем (нажавшему
+		// кнопку и сроку «по умолчанию» выдавать нельзя).
 		a.payLog(ctx, model.PayMethodYooKassa, payID, chatID, "error", "в metadata платежа нет telegram_id/months — получатель неизвестен")
 		a.sendHome(ctx, chatID, i18n.T(lang, "yk.fail", "metadata"))
-		return
-	}
-	amount := pay.Amount.Value + " " + pay.Amount.Currency
-	link, expireAt, err := a.finalizePurchaseAt(ctx, payChat, months, model.PayMethodYooKassa, amount, payID, a.pendingSnapshot(ctx, payID), pay.Captured())
-	if err != nil {
+	case ykAlready:
+		// Вебхук успел раньше, пока шёл запрос к ЮKassa: подписка выдана.
+		a.showMySubs(ctx, chatID)
+	case ykFailed, ykOrphan, ykHeld:
 		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "ЮKassa", err))
-		return
 	}
-	a.saveAutoPayFromPayment(ctx, payChat, months, pay, a.pendingSnapshot(ctx, payID))
-	a.sendSubActive(ctx, payChat, link, expireAt)
+}
+
+// ykSettled — чем закончился разбор оплаченного платежа ЮKassa.
+type ykSettled int
+
+const (
+	ykIssued      ykSettled = iota // подписка выдана и отправлена получателю
+	ykToppedUp                     // пополнение зачислено
+	ykTopUpFailed                  // пополнение не зачислено, счёт оставлен сверке
+	ykNoPeriod                     // срок неизвестен, администратор извещён
+	ykNoMeta                       // получатель неизвестен
+	ykAlready                      // уже выдано другой доставкой
+	ykHeld                         // счёт до восстановления базы, решает администратор
+	ykOrphan                       // получателя удалили, администратор извещён
+	ykFailed                       // выдача не удалась
+)
+
+// settleYooKassa разбирает платёж, который ЮKassa по API подтвердила
+// оплаченным (succeeded и paid, возврат уже исключён). Один разбор на вебхук
+// и кнопку «Проверить оплату»: кому, на какой срок и на каких условиях
+// выдавать, оба обязаны решать одинаково.
+func (a *App) settleYooKassa(ctx context.Context, pay *yookassa.Payment, payID string) (ykSettled, error) {
+	amount := pay.Amount.Value + " " + pay.Amount.Currency
+	if inv := a.trafficInvoice(ctx, payID); inv != nil {
+		res, err := a.settleTrafficAt(ctx, inv, amount, pay.Captured())
+		switch res {
+		case trafficIssued:
+			return ykIssued, nil
+		case trafficAlready:
+			return ykAlready, nil
+		case trafficHeld:
+			return ykHeld, err
+		case trafficOrphan:
+			return ykOrphan, err
+		}
+		return ykFailed, err
+	}
+	var pending *model.PendingInvoice
+	if a.store != nil {
+		pending, _ = a.store.PendingByExtID(ctx, payID)
+	}
+	if pending != nil && pending.Purpose == "topup" {
+		// Счёт гасится только после зачисления: иначе неудачное зачисление
+		// уносит пополнение вместе со страховкой (сверка счёта уже не увидит).
+		if err := a.finalizeTopUpAt(ctx, pending.TelegramID, pending.Kopecks, model.PayMethodYooKassa, amount, payID, pay.Captured()); err != nil {
+			return ykTopUpFailed, err
+		}
+		_ = a.store.ResolvePending(ctx, pending.ID)
+		return ykToppedUp, nil
+	}
+	chatID, _ := strconv.ParseInt(pay.Metadata["telegram_id"], 10, 64)
+	months, _ := strconv.Atoi(pay.Metadata["months"])
+	// Метаданные могли не дойти (платёж создан не ботом, потеря на стороне
+	// платёжки) — срок и получатель лежат ещё и в строке счёта.
+	if pending != nil {
+		if chatID == 0 {
+			chatID = pending.TelegramID
+		}
+		if months == 0 {
+			months = pending.Months
+		}
+	}
+	if chatID != 0 && months == 0 {
+		// Деньги приняты, а срок неизвестен: молча пропускать нельзя, но и
+		// повторять доставку незачем — разбирается человек.
+		a.noPeriodForPayment(ctx, model.PayMethodYooKassa, payID, chatID)
+		return ykNoPeriod, nil
+	}
+	if chatID == 0 || months == 0 {
+		return ykNoMeta, nil
+	}
+	snap := pendingSnap(pending)
+	link, expireAt, err := a.finalizePurchaseAt(ctx, chatID, months, model.PayMethodYooKassa, amount, payID, snap, pay.Captured())
+	var held restoreHeld
+	switch {
+	case errors.As(err, &held):
+		// Раньше дубля: такая оплата тоже «уже обработана», но человеку
+		// положен свой текст, а не экран подписки.
+		return ykHeld, err
+	case errors.Is(err, storage.ErrDuplicateExtID):
+		return ykAlready, nil
+	case errors.Is(err, errOrphanPayment):
+		return ykOrphan, err
+	case err != nil:
+		return ykFailed, err
+	}
+	a.saveAutoPayFromPayment(ctx, chatID, months, pay, snap)
+	a.sendSubActive(ctx, chatID, link, expireAt)
+	return ykIssued, nil
 }
 
 func (a *App) showYooKassaAdmin(ctx context.Context, chatID int64) {
@@ -247,7 +314,7 @@ func (a *App) showYooKassaAdmin(ctx context.Context, chatID int64) {
 		{btn(i18n.T(lang, "admin.yk_btn_shop"), "yk:shop"), btn(i18n.T(lang, "admin.yk_btn_secret"), "yk:secret")},
 		{btn(i18n.T(lang, "admin.yk_btn_return"), "yk:return")},
 		{btn(i18n.T(lang, "admin.yk_btn_auto"), "yk:auto"), btn(i18n.T(lang, "admin.yk_btn_autodays"), "yk:autodays")},
-		{btn(i18n.T(lang, "btn.back"), "menu:pay"), btn(i18n.T(lang, "btn.home"), "menu:home")},
+		{btn(i18n.T(lang, "btn.back"), "menu:paymethods"), btn(i18n.T(lang, "btn.home"), "menu:home")},
 	})
 }
 
@@ -334,10 +401,22 @@ func (a *App) ykCreatePayment(ctx context.Context, chatID int64, months int, val
 	if snap == nil {
 		snap = a.planSnapshot(months)
 	}
+	traffic := snap.IsTraffic()
+	what := fmt.Sprintf("purchase months=%d", months)
+	if traffic {
+		months, save, what = 0, false, trafficPurpose(snap)+" "+snap.Code
+	}
 	pay, err := client.CreatePaymentSaving(ctx, value, currency, desc, returnURL, chatID, months, snap.Code, save)
 	if err != nil {
-		a.payLog(ctx, model.PayMethodYooKassa, "", chatID, "invoice_error", "purchase months=%d: %v", months, err)
+		a.payLog(ctx, model.PayMethodYooKassa, "", chatID, "invoice_error", "%s: %v", what, err)
 		return "", "", err
+	}
+	if traffic {
+		a.payLog(ctx, model.PayMethodYooKassa, pay.ID, chatID, "invoice_created", "%s amount=%s %s", what, value, currency)
+		if err := a.addTrafficInvoice(ctx, model.PayMethodYooKassa, pay.ID, chatID, 0, snap); err != nil {
+			return "", "", err
+		}
+		return pay.Confirmation.ConfirmationURL, pay.ID, nil
 	}
 	a.payLog(ctx, model.PayMethodYooKassa, pay.ID, chatID, "invoice_created", "purchase months=%d amount=%s %s autopay=%v", months, value, currency, save)
 	if a.store != nil {

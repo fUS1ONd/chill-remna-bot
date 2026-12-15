@@ -24,10 +24,10 @@ const (
 	userInviteTTL = 30 * 24 * time.Hour
 	// userInviteMaxActive — сколько неиспользованных Приглашений Автор
 	// держит одновременно.
-	userInviteMaxActive = 3
+	userInviteMaxActive = 20
 	// userInviteMaxPerDay — сколько Приглашений Автор создаёт за скользящие
 	// сутки: отзыв и пересоздание не обходят лимит активных.
-	userInviteMaxPerDay = 15
+	userInviteMaxPerDay = 50
 )
 
 // cbUserInvite — кнопки экрана «Пригласить друга».

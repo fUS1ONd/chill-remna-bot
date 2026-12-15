@@ -239,6 +239,11 @@ func (a *App) clearPanelInput(chatID int64) {
 	ui.awaitLogo = ""
 	// Непроверенный адрес или токен живёт только до ухода с экрана.
 	ui.panelPending = nil
+	// Ожидание иконки своей кнопки стоит впереди обработки текста и съело бы
+	// следующий ответ админа в другом разделе.
+	if strings.HasPrefix(ui.adminInput, "mbt_") {
+		ui.adminInput, ui.mbtID, ui.mbtDraft = "", "", nil
+	}
 	switch ui.adminInput {
 	case "panel_apikey", "panel_cookie", "panel_url", "panel_token":
 		ui.adminInput = ""
@@ -586,9 +591,7 @@ func (a *App) commitPanelConn(ctx context.Context, field, value string) error {
 // оказаться HTML — тогда Telegram не разобрал бы сообщение целиком.
 func (a *App) panelAuthNote(ctx context.Context, chatID int64) string {
 	lang := a.lang(chatID)
-	a.mu.Lock()
-	panel := a.panel
-	a.mu.Unlock()
+	panel := a.panelClient()
 	if panel == nil {
 		return ""
 	}

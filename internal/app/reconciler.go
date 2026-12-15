@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"remnabot/internal/heleket"
-	"remnabot/internal/i18n"
 	"remnabot/internal/model"
 	"remnabot/internal/storage"
 	"remnabot/internal/yoomoney"
@@ -28,17 +27,10 @@ const (
 )
 
 func (a *App) RunReconciler(ctx context.Context) {
-	t := time.NewTicker(reconcileInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			a.reconcileOnce(ctx)
-			a.reconcileStars(ctx)
-		}
-	}
+	everyTick(ctx, reconcileInterval, func() {
+		a.reconcileOnce(ctx)
+		a.reconcileStars(ctx)
+	})
 }
 
 func (a *App) reconcileOnce(ctx context.Context) {
@@ -46,9 +38,7 @@ func (a *App) reconcileOnce(ctx context.Context) {
 		return
 	}
 	defer a.leaveWork()
-	a.mu.Lock()
-	st := a.store
-	a.mu.Unlock()
+	st := a.storeRef()
 	if st == nil {
 		return
 	}
@@ -68,6 +58,10 @@ func (a *App) reconcileOnce(ctx context.Context) {
 		a.log.Warn("reconciler: list pending", "err", err)
 		return
 	}
+	tlist, terr := st.ListUnresolvedTraffic(ctx, cutoff, reconcileBatch)
+	if terr != nil {
+		a.log.Warn("reconciler: list traffic", "err", terr)
+	}
 	defer a.flushReview(ctx)
 	for i := range list {
 		if a.paused() {
@@ -75,7 +69,14 @@ func (a *App) reconcileOnce(ctx context.Context) {
 		}
 		a.reconcileInvoice(ctx, st, &list[i])
 	}
-	a.reconPrune(list)
+	tq := trafficQueue{st}
+	for i := range tlist {
+		if a.paused() {
+			return
+		}
+		a.reconcileInvoice(ctx, tq, &tlist[i])
+	}
+	a.reconPrune(append(list, tlist...))
 }
 
 // reconPrune оставляет в памяти дедупликации только счета, которые всё ещё
@@ -164,7 +165,7 @@ func (a *App) reconcileYooKassa(ctx context.Context, st storage.Storage, pi *mod
 		// Платёж мог быть сделан с сохранением карты: если вебхук не дошёл и
 		// оплату добил реконсилятор, предложение про автопродление всё равно
 		// должно уйти — но ровно один раз, только когда подписка реально выдана.
-		if a.reconcileFinalize(ctx, st, pi, pay.Amount.Value+" "+pay.Amount.Currency, pay.Captured()) {
+		if a.reconcileFinalize(ctx, st, pi, pay.Amount.Value+" "+pay.Amount.Currency, pay.Captured()) && !pi.Snapshot.IsTraffic() {
 			a.saveAutoPayFromPayment(ctx, pi.TelegramID, pi.Months, pay, pi.Snapshot)
 		}
 	case pay.Status == "canceled":
@@ -232,7 +233,7 @@ func (a *App) reconcileHeleket(ctx context.Context, st storage.Storage, pi *mode
 	a.reconLog(ctx, pi, "reconcile", inv.Status, "status=%s", inv.Status)
 	switch {
 	case heleket.Successful(inv.Status):
-		a.reconcileFinalize(ctx, st, pi, a.hlAmountLabel(inv), time.Time{})
+		a.reconcileFinalize(ctx, st, pi, a.cryptoAmount(pi.Snapshot, pi.Months, a.hlAmountLabel(inv)), time.Time{})
 	case inv.IsFinal || heleket.Final(inv.Status):
 		// Вебхук мог не дойти — ради этого реконсилятор и нужен, поэтому про
 		// недоплату и AML-заморозку админа зовём и отсюда.
@@ -311,21 +312,16 @@ func (a *App) reconcileFinalize(ctx context.Context, st storage.Storage, pi *mod
 		})
 		return false
 	}
-	// Пользователя удалили, а счёт остался незакрытым. Прежде сверка добивала
-	// его и ЗАВОДИЛА человека заново — с деньгами, но без принятых документов,
-	// без допуска к тарифам и без вайтлиста. Удалять счета вместе с
-	// пользователем нельзя: он мог оплатить уже после нажатия «удалить», и
-	// тогда деньги списаны, услуги нет, следов нет. Поэтому не выдаём и не
-	// начисляем, а зовём админа разобраться руками.
-	if u, err := st.GetUser(ctx, pi.TelegramID); err == nil && u == nil {
-		a.payLog(ctx, pi.Method, pi.ExtID, pi.TelegramID, "orphan_paid",
-			"оплата пришла на удалённого пользователя: %s, purpose=%s", amount, pi.Purpose)
-		_ = st.ResolvePending(ctx, pi.ID)
-		alang := a.lang(a.cfg.AdminID)
-		a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "admin.orphan_payment",
-			escapeName(pi.Method), escapeName(pi.ExtID), escapeName(amount), pi.TelegramID))
-		a.log.Warn("сверка: оплата на удалённого пользователя", "method", pi.Method, "ext_id", pi.ExtID)
-		return false
+	// Оплату на удалённого пользователя не выдаём и не зачисляем: покупку
+	// останавливает finalizePurchase (orphanInvoice), пополнение —
+	// finalizeTopUp. Отдельной проверки здесь нет намеренно — вебхук и
+	// кнопка идут через те же две функции.
+	if pi.Snapshot.IsTraffic() && (pi.Purpose == purposeTraffic || pi.Purpose == purposePack) {
+		res, _ := a.settleTrafficAt(ctx, pi, amount, capturedAt)
+		if res == trafficIssued {
+			a.log.Info("reconciler: finalized late traffic payment", "method", pi.Method, "ext_id", pi.ExtID, "chat_id", pi.TelegramID)
+		}
+		return res == trafficIssued
 	}
 	if pi.Purpose == "topup" {
 		if err := a.finalizeTopUpAt(ctx, pi.TelegramID, pi.Kopecks, pi.Method, amount, pi.ExtID, capturedAt); err != nil &&
@@ -341,6 +337,9 @@ func (a *App) reconcileFinalize(ctx context.Context, st storage.Storage, pi *mod
 
 		if errors.Is(err, storage.ErrDuplicateExtID) {
 			_ = st.ResolvePending(ctx, pi.ID)
+			return false
+		}
+		if errors.Is(err, errOrphanPayment) {
 			return false
 		}
 		a.log.Warn("reconciler: finalize", "method", pi.Method, "ext_id", pi.ExtID, "err", err)

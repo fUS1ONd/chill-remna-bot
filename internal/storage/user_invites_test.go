@@ -99,7 +99,7 @@ func TestInvitesAuthorMigration(t *testing.T) {
 		for _, q := range []string{
 			"ALTER TABLE invites DROP COLUMN created_by",
 			"ALTER TABLE invites DROP COLUMN grant_kind",
-			"DELETE FROM schema_migrations WHERE version IN (80, 81)",
+			"DELETE FROM schema_migrations WHERE version IN (-3, -4)",
 		} {
 			if _, err := b.db.ExecContext(ctx, q); err != nil {
 				t.Fatal(err)

@@ -512,7 +512,7 @@ func TestTributeIgnoresBotPriceChange(t *testing.T) {
 // E-mail-аккаунт кабинета получает понятный отказ, а не «сервис не отвечает».
 func TestTributeMiniEmailError(t *testing.T) {
 	a, _, _, _ := trbChatApp(t)
-	dto := a.MiniCheckout(context.Background(), -1000000014, model.PlanCodeBase, 1, model.PayMethodTribute, "", true, false)
+	dto := a.MiniCheckout(context.Background(), -1000000014, model.PlanCodeBase, 1, "", model.PayMethodTribute, "", true, false)
 	if !strings.Contains(dto.Error, "через Telegram") {
 		t.Fatalf("ответ кабинету: %+v", dto)
 	}
@@ -812,16 +812,11 @@ func TestTributeMiniTermsAndPrice(t *testing.T) {
 	ctx := context.Background()
 	a, _, _, p := trbChatApp(t)
 	a.botCfg.Tribute.Links = []model.TributeLink{{Plan: p.Code, SubID: 42, URL: trbVipURL, Periods: []string{"monthly"}}}
-	var terms []string
-	for _, pd := range a.MiniPlans(ctx, 1000000015).Plans {
-		if pd.Code == p.Code {
-			terms = pd.TributeTerms
-		}
+	hint := trbMiniHint(ctx, a, p.Code)
+	if hint != "Подходят сроки: 1 месяц. Другой срок на странице Tribute выбирать не нужно — по нему доступ не выдастся." {
+		t.Fatalf("сроки Tribute в витрине: %q", hint)
 	}
-	if len(terms) != 1 || terms[0] != "1 месяц" {
-		t.Fatalf("сроки Tribute в витрине: %v", terms)
-	}
-	dto := a.MiniCheckout(ctx, 1000000015, p.Code, 1, model.PayMethodTribute, "1", false, false)
+	dto := a.MiniCheckout(ctx, 1000000015, p.Code, 1, "", model.PayMethodTribute, "1", false, false)
 	if !dto.OK || dto.PayURL != trbVipURL {
 		t.Fatalf("Tribute отказал из-за цены бота: %+v", dto)
 	}
@@ -902,5 +897,95 @@ func TestTributeNoTelegramID_NotifiesAdmin(t *testing.T) {
 	}
 	if len(fm2.texts) != 0 {
 		t.Fatalf("бесплатное событие потревожило админа: %v", fm2.texts)
+	}
+}
+
+// trbMiniHint — подсказка о сроках Tribute у тарифа в витрине мини-аппа и ЛК.
+func trbMiniHint(ctx context.Context, a *App, code string) string {
+	for _, pd := range a.MiniPlans(ctx, 1000000015).Plans {
+		if pd.Code == code {
+			return pd.TributeHint
+		}
+	}
+	return ""
+}
+
+// Подсказка о сроках одна на чат, мини-апп и ЛК: свой текст из «Текстов бота»
+// виден везде, убранный — нигде.
+func TestTributeTermsTextIsShared(t *testing.T) {
+	ctx := context.Background()
+	a, fm, _, p := trbChatApp(t)
+	const uid int64 = 1000000016
+	a.botCfg.Tribute.Links = []model.TributeLink{{Plan: p.Code, SubID: 42, URL: trbVipURL, Periods: []string{"monthly"}}}
+	t.Cleanup(i18n.ResetOverrides)
+	pay := func() string {
+		t.Helper()
+		a.handleCallback(ctx, cb(uid, "plb:"+p.Code+":1"))
+		a.handleCallback(ctx, cb(uid, "method:trb"))
+		return fm.last()
+	}
+
+	if rej := i18n.SetOverrides(map[string]map[string]string{"ru": {"trb.pay_terms": "Берите <b>{terms}</b> &amp; не другой"}}); rej != nil {
+		t.Fatalf("свой текст не применён: %v", rej)
+	}
+	if got := pay(); !strings.Contains(got, "Берите <b>1 месяц</b> &amp; не другой") {
+		t.Fatalf("чат без своего текста: %q", got)
+	}
+	if got := trbMiniHint(ctx, a, p.Code); got != "Берите 1 месяц & не другой" {
+		t.Fatalf("витрина без своего текста: %q", got)
+	}
+
+	if rej := i18n.SetOverrides(map[string]map[string]string{"ru": {"trb.pay_terms": ""}}); rej != nil {
+		t.Fatalf("убранный текст не применён: %v", rej)
+	}
+	got := pay()
+	if strings.Contains(got, "1 месяц") || strings.HasSuffix(got, "\n") {
+		t.Fatalf("чат с убранным текстом: %q", got)
+	}
+	if hint := trbMiniHint(ctx, a, p.Code); hint != "" {
+		t.Fatalf("витрина с убранным текстом: %q", hint)
+	}
+}
+
+// Трафик-тариф и Tribute не пересекаются: экраны привязки его не открывают, а
+// оплата Tribute его не выдаёт, даже окажись у него привязка.
+func TestTribute_TrafficPlanExcluded(t *testing.T) {
+	a, fs, fm, _, patched := trbSaleApp(t)
+	ctx := context.Background()
+	traffic := &model.Plan{Code: "trf150", Name: "Трафик 150", Enabled: true, Kind: model.PlanKindTraffic,
+		TrafficGB: 150, Currency: "₽", Availability: model.PlanAvailAll, Traffic: &model.PlanTraffic{Price: "450"}}
+	if err := fs.SavePlan(ctx, traffic); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, data := range []string{"trb:id:trf150", "trb:u:trf150"} {
+		a.handleCallback(ctx, cb(100, data))
+		if in := a.getUI(100).adminInput; in != "" {
+			t.Fatalf("%s: бот ждёт ввод %q для трафик-тарифа", data, in)
+		}
+	}
+	a.setTributeLinkField(ctx, 100, "trf150", "trb_plid", "77")
+	if l := a.tributeCfg().LinkFor("trf150"); l != nil {
+		t.Fatalf("подписка привязана к трафик-тарифу: %+v", l)
+	}
+
+	a.mu.Lock()
+	a.botCfg.Tribute.Links = []model.TributeLink{{Plan: "trf150", SubID: 42, URL: trbVipURL}}
+	a.mu.Unlock()
+	if url, _ := a.tributeOffer("ru", traffic, "trf150"); url != "" {
+		t.Fatalf("у трафик-тарифа есть кнопка Tribute: %s", url)
+	}
+	a.handleCallback(ctx, cb(100, "trb:plans"))
+	if data := fm.allCallbackData(); hasCB(data, "trb:pl:trf150") {
+		t.Fatalf("трафик-тариф в списке привязок: %v", data)
+	}
+	if handled, err := tributeEvent(t, a, trbPaid(42, "monthly", 555)); err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	if *patched != nil {
+		t.Fatal("по подписке Tribute выдан трафик-тариф")
+	}
+	if !strings.Contains(fm.joined(), "через Tribute он не продаётся") {
+		t.Fatalf("причина отказа не названа:\n%s", fm.joined())
 	}
 }

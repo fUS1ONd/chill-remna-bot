@@ -148,7 +148,7 @@ func TestBasePlanGate_MiniApp(t *testing.T) {
 	if dto := a.MiniPlans(ctx, 601); len(dto.Plans) != 0 {
 		t.Fatalf("витрина мини-аппа должна быть пустой: %+v", dto.Plans)
 	}
-	if dto := a.MiniCheckout(ctx, 601, "", 1, model.PayMethodBalance, "", false, false); dto.Error == "" {
+	if dto := a.MiniCheckout(ctx, 601, "", 1, "", model.PayMethodBalance, "", false, false); dto.Error == "" {
 		t.Fatalf("checkout должен отказать: %+v", dto)
 	}
 	// Новому пользователю всё открыто.
@@ -248,6 +248,7 @@ func TestPlanSale_Stars(t *testing.T) {
 	p := vipPlan(t, fs, model.PlanAvailLink)
 
 	uid := int64(720)
+	a.linkPlanOpen(uid, p.Code) // тариф «по ссылке» покупают, открыв ссылку
 	a.handleCallback(ctx, cb(uid, "plb:"+p.Code+":1"))
 	a.handleCallback(ctx, cb(uid, "method:stars"))
 
@@ -296,6 +297,7 @@ func TestPlanSale_StarsAmountPicksMatchingTerms(t *testing.T) {
 	// Счёт «Базового» (снимок = базовый), затем счёт тарифа (снимок перезаписан).
 	_ = fs.SetPurchaseIntent(ctx, &model.PurchaseIntent{TelegramID: uid, PlanCode: model.PlanCodeBase, Months: 1})
 	a.handleCallback(ctx, cb(uid, "method:stars"))
+	a.linkPlanOpen(uid, p.Code)
 	a.handleCallback(ctx, cb(uid, "plb:"+p.Code+":1"))
 	a.handleCallback(ctx, cb(uid, "method:stars"))
 
@@ -538,6 +540,7 @@ func TestPlanSale_Balance(t *testing.T) {
 	uid := int64(730)
 	_ = fs.UpsertUser(ctx, uid)
 	_ = fs.AddBalance(ctx, uid, 200000) // 2000 ₽
+	a.linkPlanOpen(uid, p.Code)
 	a.handleCallback(ctx, cb(uid, "plb:"+p.Code+":1"))
 	a.handleCallback(ctx, cb(uid, "method:bal"))
 
@@ -932,11 +935,12 @@ func TestPaymentsList_ShowsPlan(t *testing.T) {
 		Status: model.PaymentPaid, ExtID: "pp-2",
 	})
 	planTap(t, a, "menu:payments")
-	if !strings.Contains(fm.last(), "1m·VIP") {
-		t.Fatalf("тариф сделки не виден в списке платежей:\n%s", fm.last())
+	labels := strings.Join(fm.buttonLabels(), "\n")
+	if !strings.Contains(labels, "VIP 1 мес · CryptoBot 990") {
+		t.Fatalf("тариф сделки не виден в списке платежей:\n%s", labels)
 	}
-	if !strings.Contains(fm.last(), "3m") || strings.Contains(fm.last(), "3m·") {
-		t.Fatalf("платёж без снимка должен остаться голым «3m»:\n%s", fm.last())
+	if !strings.Contains(labels, "841 · 3 мес · CryptoBot 400") {
+		t.Fatalf("платёж без снимка — без тарифа:\n%s", labels)
 	}
 }
 

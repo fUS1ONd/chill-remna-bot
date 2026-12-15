@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -73,16 +74,30 @@ func (a *App) bindReferrer(ctx context.Context, chatID int64, payload string, on
 	if a.store == nil || !a.referralCfg().Enabled {
 		return
 	}
+	if u, _ := a.store.GetUser(ctx, chatID); u != nil {
+		return
+	}
+	ref, rr := a.payloadReferrer(ctx, chatID, payload)
+	if rr == nil {
+		return
+	}
+	a.attachReferrer(ctx, chatID, ref, onPay)
+}
+
+// payloadReferrer — пригласивший из параметра ref_<id>: его id и строка.
+// nil — параметр не реферальный, ссылка на самого себя или пригласившего
+// бот не знает.
+func (a *App) payloadReferrer(ctx context.Context, chatID int64, payload string) (int64, *model.User) {
+	if a.store == nil {
+		return 0, nil
+	}
 	rest, ok := strings.CutPrefix(payload, "ref_")
 	if !ok {
-		return
+		return 0, nil
 	}
 	ref, err := strconv.ParseInt(strings.TrimSpace(rest), 10, 64)
 	if err != nil || ref == 0 || ref == chatID {
-		return
-	}
-	if u, _ := a.store.GetUser(ctx, chatID); u != nil {
-		return
+		return 0, nil
 	}
 	rr, _ := a.store.GetUser(ctx, ref)
 	if rr == nil && ref < 0 {
@@ -94,8 +109,14 @@ func (a *App) bindReferrer(ctx context.Context, chatID int64, payload string, on
 		}
 	}
 	if rr == nil {
-		return
+		return 0, nil
 	}
+	return ref, rr
+}
+
+// attachReferrer записывает новичку пригласившего и платит бонусы по
+// правилам рефералки. Проверки «новичок ли это» — на вызывающем.
+func (a *App) attachReferrer(ctx context.Context, chatID, ref int64, onPay bool) {
 	_ = a.store.UpsertUser(ctx, chatID)
 	if err := a.store.SetReferredBy(ctx, chatID, ref); err != nil {
 		return
@@ -270,9 +291,7 @@ func (a *App) creditReferralPercent(ctx context.Context, telegramID int64, amoun
 }
 
 func (a *App) addReferralDays(ctx context.Context, ref int64, days int) (ok, found bool) {
-	a.mu.Lock()
-	panel := a.panel
-	a.mu.Unlock()
+	panel := a.panelClient()
 	// Бонусные дни только сдвигают срок окончания. Лимиты и сквады остаются
 	// теми, что человек оплатил: applyLimits перезаписывает в панели лишь
 	// непустые поля, поэтому набор здесь намеренно пустой. Раньше сюда
@@ -293,6 +312,10 @@ func (a *App) addReferralDays(ctx context.Context, ref int64, days int) (ok, fou
 		return false, true
 	}
 	if pu == nil {
+		return false, false
+	}
+	if a.onTrafficPlan(ctx, ref) {
+		a.log.Info("бонусные дни: трафик-тариф, не начисляются", "tg_id", ref)
 		return false, false
 	}
 	_, expireAt, err := panel.CreateOrUpdateUserDays(ctx, ref, days, limits)
@@ -356,6 +379,9 @@ func (a *App) showReferral(ctx context.Context, chatID int64) {
 		if u, _ := a.store.GetUser(ctx, chatID); u != nil {
 			earned = u.RefEarned
 		}
+	}
+	if note := a.referralTrafficNote(ctx, chatID, lang); note != "" {
+		extra += "\n" + note
 	}
 	text := i18n.T(lang, "ref.user", bonus, when, extra, count, kopecksToRub(earned), link)
 	if cl := a.cabinetReferralLink(chatID); cl != "" {
@@ -459,4 +485,42 @@ func (a *App) onReferralAdmin(ctx context.Context, chatID int64, val string) {
 		a.getUI(chatID).adminInput = "ref_percent"
 		a.askInput(ctx, chatID, i18n.T(a.lang(chatID), "refadm.ask_percent"), "menu:refadmin")
 	}
+}
+
+func (a *App) referralTrafficNote(ctx context.Context, uid int64, lang string) string {
+	plans, err := a.planList(ctx)
+	if err != nil {
+		return ""
+	}
+	var lines []string
+	traffic := false
+	for i := range plans {
+		p := &plans[i]
+		if !p.IsTraffic() || !p.Enabled {
+			continue
+		}
+		switch model.NormalizeAvailability(p.Availability) {
+		case model.PlanAvailLink:
+			if a.userPlanCode(ctx, uid) != p.Code {
+				continue
+			}
+		case model.PlanAvailList:
+			if !a.planAccessibleFor(ctx, p, uid) {
+				continue
+			}
+		}
+		traffic = true
+		t := trafficTerms(p)
+		if t.RefGB > 0 {
+			lines = append(lines, i18n.T(lang, refToKeys[t.RefTo].screen, planTitleHTML(lang, p), t.RefGB))
+		}
+	}
+	switch {
+	case len(lines) > 0:
+		lines = append(lines, i18n.T(lang, "ref.traffic_only_gb"))
+	case traffic:
+		lines = append(lines, i18n.T(lang, "ref.no_traffic"))
+	}
+	lines = slices.DeleteFunc(lines, func(s string) bool { return s == "" })
+	return strings.Join(lines, "\n")
 }

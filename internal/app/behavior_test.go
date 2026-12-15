@@ -48,6 +48,13 @@ type fakeMsg struct {
 	// refunds — возвраты звёзд, которые бот попросил у Telegram ("<uid>:<charge>").
 	refunds   []string
 	refundErr error
+	// photoIDs — с каким сохранённым file_id уходил каждый экран с баннером
+	// раздела ("" — картинка из сборки).
+	photoIDs []string
+	// photoNewID — file_id, который вернёт отправка экрана с баннером раздела:
+	// так Telegram отвечает, когда сохранённую картинку пришлось заменить
+	// встроенной.
+	photoNewID string
 	// kbFail — SendKB возвращает 0 (Telegram отказал): так проверяется, что
 	// вызывающий отличает доставку от неудачи.
 	kbFail bool
@@ -81,6 +88,9 @@ type fakeMsg struct {
 	failBanner     string
 	failBannerErr  string
 	failAllBanners bool
+	// failIcons — Telegram отвергает любое сообщение, где у кнопки есть
+	// премиум-иконка (у владельца бота нет Premium).
+	failIcons bool
 	// btnText — подписи тех же кнопок. Подписи Telegram принимает обычным
 	// текстом, поэтому экранирование в них — ошибка, и проверять их надо
 	// отдельно от текста сообщения.
@@ -198,6 +208,9 @@ func (f *fakeMsg) SendErr(_ context.Context, chatID int64, text string) (int, er
 	return id, nil
 }
 func (f *fakeMsg) SendKB(ctx context.Context, _ int64, text string, rows [][]models.InlineKeyboardButton) int {
+	if f.failIcons && rowsHaveIcon(rows) {
+		return 0
+	}
 	f.recordKB(rows)
 	id := f.add(text)
 	if f.kbFail {
@@ -263,15 +276,21 @@ func (f *fakeMsg) SendPhoto(_ context.Context, _ int64, _, caption string, rows 
 	f.recordKB(rows)
 	return f.add(caption)
 }
-func (f *fakeMsg) SendPhotoCacheable(ctx context.Context, _ int64, _ string, _ []byte, caption string, rows [][]models.InlineKeyboardButton) (int, string) {
+func (f *fakeMsg) SendPhotoCacheable(ctx context.Context, _ int64, cached string, _ []byte, caption string, rows [][]models.InlineKeyboardButton) (int, string) {
+	f.mu.Lock()
+	f.photoIDs = append(f.photoIDs, cached)
+	f.mu.Unlock()
 	f.recordKB(rows)
-	return f.noteProt(ctx, f.add(caption)), ""
+	return f.noteProt(ctx, f.add(caption)), f.photoNewID
 }
 func (f *fakeMsg) SendBanner(ctx context.Context, _ int64, photo models.InputFile, caption string, _ []models.MessageEntity, rm models.ReplyMarkup) (int, error) {
 	// failBanner имитирует отказ Telegram на конкретной картинке (битый
 	// file_id или недоступная ссылка), failAllBanners — отказ на любой.
 	if f.failAllBanners {
 		return 0, errors.New("bad request, Bad Request: failed to send message")
+	}
+	if kb, ok := rm.(models.InlineKeyboardMarkup); ok && f.failIcons && rowsHaveIcon(kb.InlineKeyboard) {
+		return 0, fmt.Errorf("%w, Bad Request: DOCUMENT_INVALID", bot.ErrorBadRequest)
 	}
 	if ref, ok := photo.(*models.InputFileString); ok && f.failBanner != "" && ref.Data == f.failBanner {
 		msg := f.failBannerErr
@@ -285,6 +304,17 @@ func (f *fakeMsg) SendBanner(ctx context.Context, _ int64, photo models.InputFil
 	}
 	return f.noteProt(ctx, f.add(caption)), nil
 }
+func rowsHaveIcon(rows [][]models.InlineKeyboardButton) bool {
+	for _, r := range rows {
+		for _, b := range r {
+			if b.IconCustomEmojiID != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (f *fakeMsg) Delete(_ context.Context, _ int64, id int) {
 	f.mu.Lock()
 	delete(f.live, id)
@@ -404,7 +434,9 @@ func (f *fakeMsg) joined() string {
 }
 
 type fakeStore struct {
-	bkState *model.BackupConfig
+	// screenMsgs — последний экран чата, как его хранит база.
+	screenMsgs map[int64]int
+	bkState    *model.BackupConfig
 
 	// mu защищает ДЕНЕЖНЫЕ пути фейка: реальное хранилище — база, и параллельные
 	// запросы там сериализует она. Тесты на гонку (двойное списание, двойной
@@ -420,6 +452,7 @@ type fakeStore struct {
 	pays        map[int64]*model.Payment
 	media       map[string]string
 	pending     map[int64]*model.PendingInvoice
+	trafficInv  map[int64]*model.PendingInvoice
 	plans       map[string]*model.Plan
 	planAccess  map[string]model.PlanAccess
 	intents     map[int64]*model.PurchaseIntent
@@ -428,6 +461,8 @@ type fakeStore struct {
 	promos      map[string]*model.PromoCode
 	trialResets map[int64]int
 	promoUses   map[string]bool
+	promoSrc    map[string]string
+	promoAt     map[string]string
 	webUsers    map[string]*model.WebUser
 	// afterWebUserRead — вызывается после чтения аккаунта кабинета: тесты гонок
 	// вклинивают сюда действие посреди чтения.
@@ -734,8 +769,20 @@ func (s *fakeStore) DeleteAutoPay(_ context.Context, id int64) error {
 
 func (s *fakeStore) Migrate(context.Context) error { return nil }
 
-func (s *fakeStore) GetScreenMsg(context.Context, int64) (int, error) { return 0, nil }
-func (s *fakeStore) SetScreenMsg(context.Context, int64, int) error   { return nil }
+func (s *fakeStore) GetScreenMsg(_ context.Context, chatID int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.screenMsgs[chatID], nil
+}
+func (s *fakeStore) SetScreenMsg(_ context.Context, chatID int64, msgID int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.screenMsgs == nil {
+		s.screenMsgs = map[int64]int{}
+	}
+	s.screenMsgs[chatID] = msgID
+	return nil
+}
 
 func (s *fakeStore) AddPayLog(_ context.Context, e *model.PayLogEntry) error {
 	s.mu.Lock()
@@ -1087,6 +1134,13 @@ func (s *fakeStore) SetUserInfo(_ context.Context, id int64, username, firstName
 	return nil
 }
 
+func (s *fakeStore) FillUserInfo(_ context.Context, id int64, username, firstName string) error {
+	if u := s.users[id]; u != nil && u.Username == "" && u.FirstName == "" {
+		u.Username, u.FirstName = username, firstName
+	}
+	return nil
+}
+
 func (s *fakeStore) HasApprovedPurchase(_ context.Context, id int64) (bool, error) {
 	for _, r := range s.reqs {
 		if r.TelegramID == id && r.Status == model.P2PApproved {
@@ -1152,6 +1206,12 @@ func (s *fakeStore) ListPayments(_ context.Context, limit, offset int) ([]model.
 	for _, p := range s.pays {
 		all = append(all, *p)
 	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt != all[j].CreatedAt {
+			return all[i].CreatedAt > all[j].CreatedAt
+		}
+		return all[i].ID > all[j].ID
+	})
 	total := len(all)
 	if offset > total {
 		offset = total
@@ -1162,9 +1222,40 @@ func (s *fakeStore) ListPayments(_ context.Context, limit, offset int) ([]model.
 	}
 	return all[offset:end], total, nil
 }
+func (s *fakeStore) ListUserPayments(_ context.Context, id int64, limit, offset int) ([]model.Payment, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var all []model.Payment
+	for _, p := range s.pays {
+		if p.TelegramID == id {
+			all = append(all, *p)
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].CreatedAt != all[j].CreatedAt {
+			return all[i].CreatedAt > all[j].CreatedAt
+		}
+		return all[i].ID > all[j].ID
+	})
+	total := len(all)
+	offset = min(offset, total)
+	end := min(offset+limit, total)
+	return all[offset:end], total, nil
+}
+
+func (s *fakeStore) GetPayment(_ context.Context, id int64) (*model.Payment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.pays[id]; p != nil {
+		cp := *p
+		return &cp, nil
+	}
+	return nil, nil
+}
+
 func (s *fakeStore) HasPaidPayment(_ context.Context, id int64) (bool, error) {
 	for _, p := range s.pays {
-		if p.TelegramID == id && p.Status == model.PaymentPaid {
+		if p.TelegramID == id && p.Status == model.PaymentPaid && p.Method != model.PayMethodGrant {
 			return true, nil
 		}
 	}
@@ -1173,7 +1264,7 @@ func (s *fakeStore) HasPaidPayment(_ context.Context, id int64) (bool, error) {
 func (s *fakeStore) PaidPayments(_ context.Context) ([]model.Payment, error) {
 	var out []model.Payment
 	for _, p := range s.pays {
-		if p.Status == model.PaymentPaid {
+		if p.Status == model.PaymentPaid && p.Method != model.PayMethodTrial && p.Method != model.PayMethodGrant {
 			out = append(out, *p)
 		}
 	}
@@ -1184,7 +1275,7 @@ func (s *fakeStore) MostPopularPlan(_ context.Context) (int, int, error) {
 	counts := map[int]int{}
 	total := 0
 	for _, p := range s.pays {
-		if p.Status == model.PaymentPaid {
+		if p.Status == model.PaymentPaid && p.Method != model.PayMethodGrant && !p.Snapshot.IsTraffic() {
 			counts[p.Months]++
 			total++
 		}
@@ -1406,6 +1497,17 @@ func (s *fakeStore) DeletePayment(_ context.Context, id int64) error {
 	return nil
 }
 
+func (s *fakeStore) PruneWebUsers(_ context.Context, before string) (int64, error) {
+	var n int64
+	for k, u := range s.webUsers {
+		if s.users[u.TgID] == nil && u.CreatedAt < before {
+			delete(s.webUsers, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *fakeStore) DeletePaymentsByUser(_ context.Context, id int64) error {
 	for k, p := range s.pays {
 		if p.TelegramID == id {
@@ -1441,9 +1543,14 @@ func (s *fakeStore) ResetTermsAccepted(_ context.Context) error {
 func (s *fakeStore) SetTrialUsed(_ context.Context, telegramID int64, ts string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if u, ok := s.users[telegramID]; ok {
-		u.TrialUsedAt = ts
+	u, ok := s.users[telegramID]
+	if !ok {
+		if ts == "" {
+			return nil
+		}
+		return fmt.Errorf("пользователь %d не найден", telegramID)
 	}
+	u.TrialUsedAt = ts
 	return nil
 }
 func (s *fakeStore) SetSubExpiry(_ context.Context, telegramID int64, expireAt, kind string) error {
@@ -1519,7 +1626,8 @@ func (s *fakeStore) SetRefOnPay(_ context.Context, id int64) error {
 }
 func (s *fakeStore) HasPaidPaymentSince(_ context.Context, id int64, since string) (bool, error) {
 	for _, p := range s.pays {
-		if p.TelegramID == id && p.Status == model.PaymentPaid && p.CreatedAt >= since {
+		if p.TelegramID == id && p.Status == model.PaymentPaid && p.CreatedAt >= since &&
+			p.Method != model.PayMethodTrial && p.Method != model.PayMethodGrant {
 			return true, nil
 		}
 	}
@@ -1870,6 +1978,7 @@ func (s *fakeStore) SavePlan(_ context.Context, p *model.Plan) error {
 		s.plans = map[string]*model.Plan{}
 	}
 	cp := *p
+	cp.Traffic = model.ClonePlanTraffic(p.Traffic)
 	cp.Normalize()
 	s.plans[cp.Code] = &cp
 	return nil
@@ -1882,13 +1991,16 @@ func (s *fakeStore) GetPlan(_ context.Context, code string) (*model.Plan, error)
 		return nil, nil
 	}
 	cp := *s.plans[code]
+	cp.Traffic = model.ClonePlanTraffic(cp.Traffic)
 	return &cp, nil
 }
 
 func (s *fakeStore) ListPlans(context.Context) ([]model.Plan, error) {
 	out := make([]model.Plan, 0, len(s.plans))
 	for _, p := range s.plans {
-		out = append(out, *p)
+		cp := *p
+		cp.Traffic = model.ClonePlanTraffic(p.Traffic)
+		out = append(out, cp)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Order != out[j].Order {
@@ -2037,12 +2149,25 @@ func (s *fakeStore) ListPromos(_ context.Context) ([]model.PromoCode, error) {
 }
 func (s *fakeStore) DeletePromo(_ context.Context, code string) error {
 	delete(s.promos, code)
+	for key := range s.promoUses {
+		if c, _, _ := strings.Cut(key, "|"); c == code {
+			delete(s.promoUses, key)
+			delete(s.promoSrc, key)
+			delete(s.promoAt, key)
+		}
+	}
 	return nil
 }
 func (s *fakeStore) PromoRedeemedBy(_ context.Context, code string, id int64) (bool, error) {
 	return s.promoUses[code+"|"+itoa64(id)], nil
 }
-func (s *fakeStore) RedeemPromo(_ context.Context, code string, id int64) (bool, error) {
+func (s *fakeStore) RedeemPromo(ctx context.Context, code string, id int64, source string) (bool, error) {
+	return s.redeemPromo(code, id, source, "", false)
+}
+func (s *fakeStore) RedeemPromoAt(_ context.Context, code string, id int64, source, at string) (bool, error) {
+	return s.redeemPromo(code, id, source, at, true)
+}
+func (s *fakeStore) redeemPromo(code string, id int64, source, at string, history bool) (bool, error) {
 	if s.promoUses == nil {
 		s.promoUses = map[string]bool{}
 	}
@@ -2051,14 +2176,52 @@ func (s *fakeStore) RedeemPromo(_ context.Context, code string, id int64) (bool,
 		return false, nil
 	}
 	p := s.promos[code]
-	if p != nil && p.MaxUses > 0 && p.Used >= p.MaxUses {
+	if p != nil && (p.Disabled && !history || p.MaxUses != 0 && p.Used >= p.MaxUses) {
 		return false, nil
 	}
 	s.promoUses[key] = true
+	if s.promoSrc == nil {
+		s.promoSrc = map[string]string{}
+	}
+	s.promoSrc[key] = source
+	if s.promoAt == nil {
+		s.promoAt = map[string]string{}
+	}
+	s.promoAt[key] = at
 	if p != nil {
 		p.Used++
 	}
 	return true, nil
+}
+func (s *fakeStore) SetPromoDisabled(_ context.Context, code string, on bool) error {
+	if p := s.promos[code]; p != nil {
+		p.Disabled = on
+	}
+	return nil
+}
+func (s *fakeStore) PromoRedemptions(_ context.Context, code string, limit, offset int) ([]model.PromoRedemption, int, error) {
+	var all []model.PromoRedemption
+	for key, on := range s.promoUses {
+		c, id, _ := strings.Cut(key, "|")
+		if !on || c != code {
+			continue
+		}
+		n, _ := strconv.ParseInt(id, 10, 64)
+		all = append(all, model.PromoRedemption{TelegramID: n, Source: s.promoSrc[key], CreatedAt: s.promoAt[key]})
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].TelegramID < all[j].TelegramID })
+	total := len(all)
+	if limit <= 0 {
+		return nil, total, nil
+	}
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return all[offset:end], total, nil
 }
 func (s *fakeStore) ReleasePromo(ctx context.Context, code string, id int64) error {
 	// Отменённый контекст двойник обязан уважать: на нём и ломалась
@@ -2116,6 +2279,15 @@ func (s *fakeStore) BroadcastAudience(_ context.Context) ([]model.User, error) {
 	var out []model.User
 	for id, u := range s.users {
 		if !u.Blocked && s.unreachable[id] == "" {
+			out = append(out, model.User{TelegramID: id, SubExpireAt: u.SubExpireAt, NotifyKind: u.NotifyKind, Snapshot: u.Snapshot})
+		}
+	}
+	return out, nil
+}
+func (s *fakeStore) PlanAudience(_ context.Context) ([]model.User, error) {
+	var out []model.User
+	for id, u := range s.users {
+		if !u.Blocked && u.SubExpireAt != "" {
 			out = append(out, model.User{TelegramID: id, SubExpireAt: u.SubExpireAt, NotifyKind: u.NotifyKind, Snapshot: u.Snapshot})
 		}
 	}
@@ -2311,6 +2483,64 @@ func (s *fakeStore) PendingByExtID(_ context.Context, extID string) (*model.Pend
 		return nil, nil
 	}
 	for _, p := range s.pending {
+		if p.ExtID == extID {
+			cp := *p
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *fakeStore) AddTrafficInvoice(_ context.Context, p *model.PendingInvoice) error {
+	if s.trafficInv == nil {
+		s.trafficInv = map[int64]*model.PendingInvoice{}
+	}
+	if p.ID == 0 {
+		s.seq++
+		p.ID = s.seq
+	}
+	if p.CreatedAt == "" {
+		p.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	cp := *p
+	s.trafficInv[p.ID] = &cp
+	return nil
+}
+func (s *fakeStore) ListUnresolvedTraffic(_ context.Context, createdBefore string, limit int) ([]model.PendingInvoice, error) {
+	var out []model.PendingInvoice
+	for _, p := range s.trafficInv {
+		if !p.Resolved && p.CreatedAt <= createdBefore {
+			out = append(out, *p)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+func (s *fakeStore) ResolveTraffic(_ context.Context, id int64) error {
+	if p, ok := s.trafficInv[id]; ok {
+		p.Resolved = true
+	}
+	return nil
+}
+func (s *fakeStore) ListUserTraffic(_ context.Context, telegramID int64, since string, limit int) ([]model.PendingInvoice, error) {
+	var out []model.PendingInvoice
+	for _, p := range s.trafficInv {
+		if !p.Resolved && p.TelegramID == telegramID && p.CreatedAt >= since {
+			out = append(out, *p)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+func (s *fakeStore) TrafficInvoiceByExtID(_ context.Context, extID string) (*model.PendingInvoice, error) {
+	if extID == "" {
+		return nil, nil
+	}
+	for _, p := range s.trafficInv {
 		if p.ExtID == extID {
 			cp := *p
 			return &cp, nil
@@ -2772,7 +3002,8 @@ func btnData(rows []models.InlineKeyboardButton) string {
 func TestNavRow(t *testing.T) {
 	a, _, fs := newTestApp(t)
 	a.store = fs
-	a.botCfg = &model.BotConfig{Installed: true, Language: "ru"}
+	// Пополнение включено по умолчанию и есть чем пополнить — кошелёк в меню.
+	a.botCfg = &model.BotConfig{Installed: true, Language: "ru", YooKassa: model.YooKassaConfig{Enabled: true}}
 	ctx := context.Background()
 	const user int64 = 555
 
@@ -2797,8 +3028,14 @@ func TestNavRow(t *testing.T) {
 
 	hasSub = true
 	a.invalidateSubCache(user)
-	if row := a.navRow(ctx, user); btnData(row) != "menu:mysubs|menu:balance|" {
+	if row := a.navRow(ctx, user); btnData(row) != "menu:mysubs|menu:buy|menu:balance|" {
 		t.Fatalf("юзер с подпиской: %s", btnData(row))
+	}
+
+	// Пополнить в Telegram нечем — пустой кошелёк из меню убран.
+	a.botCfg.PayAccess.TelegramOff = []string{model.PayMethodYooKassa}
+	if row := a.navRow(ctx, user); btnData(row) != "menu:mysubs|menu:buy|" {
+		t.Fatalf("пустой кошелёк без способов пополнения: %s", btnData(row))
 	}
 }
 
@@ -2889,7 +3126,8 @@ func TestStarsFlow(t *testing.T) {
 		t.Fatal("оплата не записана в лог")
 	}
 
-	if row := a.navRow(ctx, user); btnData(row) != "menu:mysubs|menu:balance|" {
+	// Включены только Stars: пополнить кошелёк нечем, пустой кошелёк в меню не нужен.
+	if row := a.navRow(ctx, user); btnData(row) != "menu:mysubs|menu:buy|" {
 		t.Fatalf("после Stars-оплаты ожидались Мои подписки: %s", btnData(row))
 	}
 }

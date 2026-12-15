@@ -180,46 +180,47 @@ func TestUserInvites_CreateShareRevoke(t *testing.T) {
 	}
 }
 
-// Не больше 3 активных и 15 созданий за скользящие сутки.
+// Не больше 20 активных и 50 созданий за скользящие сутки.
 func TestUserInvites_Limits(t *testing.T) {
 	a, fm, fs := uinvApp(t)
 	ctx := context.Background()
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 21; i++ {
 		a.handleCallback(ctx, cb(uinvAuthor, "uinv:new"))
 	}
-	if n := len(activeInvitesOf(t, fs, uinvAuthor)); n != 3 {
-		t.Fatalf("активных %d, ожидалось 3", n)
+	if n := len(activeInvitesOf(t, fs, uinvAuthor)); n != 20 {
+		t.Fatalf("активных %d, ожидалось 20", n)
 	}
-	if !strings.Contains(fm.last(), "3 активных") {
+	if !strings.Contains(fm.last(), "20 активных") {
 		t.Fatalf("нет отказа про активные: %s", fm.last())
 	}
 
-	// 15 созданий за сутки: отзыв не обходит лимит.
+	// 50 созданий за сутки: отзыв не обходит лимит.
 	b, fm2, fs2 := uinvApp(t)
 	old := time.Now().UTC().Add(-25 * time.Hour).Format(time.RFC3339)
 	_ = fs2.CreateInvite(ctx, &model.Invite{Code: "old", MaxUses: 1, CreatedBy: uinvAuthor, CreatedAt: old, Revoked: true})
-	for i := 0; i < 14; i++ {
+	for i := 0; i < 49; i++ {
 		recent := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
 		_ = fs2.CreateInvite(ctx, &model.Invite{Code: "r" + itoa(i), MaxUses: 1, CreatedBy: uinvAuthor, CreatedAt: recent, Revoked: true})
 	}
 	b.handleCallback(ctx, cb(uinvAuthor, "uinv:new"))
 	if n := len(activeInvitesOf(t, fs2, uinvAuthor)); n != 1 {
-		t.Fatalf("15-е создание за сутки не прошло: %d", n)
+		t.Fatalf("50-е создание за сутки не прошло: %d", n)
 	}
 	b.handleCallback(ctx, cb(uinvAuthor, "uinv:new"))
 	if n := len(activeInvitesOf(t, fs2, uinvAuthor)); n != 1 {
-		t.Fatalf("16-е создание за сутки прошло: %d", n)
+		t.Fatalf("51-е создание за сутки прошло: %d", n)
 	}
-	if !strings.Contains(fm2.last(), "15") {
+	if !strings.Contains(fm2.last(), "50") {
 		t.Fatalf("нет отказа про сутки: %s", fm2.last())
 	}
 }
 
-// Двойное нажатие «Создать» при двух активных создаёт только одно.
+// Двойное нажатие «Создать» при 19 активных создаёт только одно.
 func TestUserInvites_DoubleCreate(t *testing.T) {
 	a, _, fs := uinvApp(t)
 	ctx := context.Background()
-	for _, c := range []string{"a1", "a2"} {
+	for j := 0; j < 19; j++ {
+		c := "a" + itoa(j)
 		_ = fs.CreateInvite(ctx, &model.Invite{Code: c, MaxUses: 1, CreatedBy: uinvAuthor,
 			ExpiresAt: time.Now().UTC().Add(time.Hour).Format(time.RFC3339)})
 	}
@@ -232,8 +233,8 @@ func TestUserInvites_DoubleCreate(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if n := len(activeInvitesOf(t, fs, uinvAuthor)); n != 3 {
-		t.Fatalf("активных %d, ожидалось 3", n)
+	if n := len(activeInvitesOf(t, fs, uinvAuthor)); n != 20 {
+		t.Fatalf("активных %d, ожидалось 20", n)
 	}
 }
 
@@ -469,5 +470,25 @@ func TestUserInvites_ReferralOff(t *testing.T) {
 	a.handleMessage(ctx, startMsg(uinvFriend, "Друг", "inv_c"))
 	if u, _ := fs.GetUser(ctx, uinvFriend); u == nil || !u.Whitelisted || u.ReferredBy != 0 {
 		t.Fatalf("друг при выключенной рефералке: %+v", u)
+	}
+}
+
+func TestUserInvitesDisableReusableRefAccess(t *testing.T) {
+	a, _, _ := closedRefApp(t, true)
+	a.botCfg.UserInvites = true
+	ctx := context.Background()
+	a.MiniStart(ctx, 310, "ref_200", "", "", false)
+	if a.accessGranted(ctx, 310) {
+		t.Fatal("многоразовая ссылка обошла одноразовые приглашения")
+	}
+	inv, why := a.createUserInvite(ctx, 200)
+	if inv == nil {
+		t.Fatal(why)
+	}
+	for _, id := range []int64{311, 312} {
+		a.MiniStart(ctx, id, "inv_"+inv.Code, "", "", false)
+	}
+	if !a.accessGranted(ctx, 311) || a.accessGranted(ctx, 312) {
+		t.Fatal("приглашение должно пропустить только первого")
 	}
 }

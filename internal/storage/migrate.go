@@ -35,7 +35,15 @@ func runMigrations(ctx context.Context, b *base, dialect string) error {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names)
+	// Отрицательные номера форка не занимают номера будущих релизов.
+	// Расширения применяются к уже созданным таблицам апстрима.
+	sort.Slice(names, func(i, j int) bool {
+		a, b := names[i], names[j]
+		if (a[0] == '-') != (b[0] == '-') {
+			return a[0] != '-'
+		}
+		return a < b
+	})
 
 	// Применённые версии читаем ОДНИМ запросом до цикла. Внутри цикла нельзя:
 	// у SQLite пул из одного соединения, и запрос при открытой транзакции
@@ -45,6 +53,23 @@ func runMigrations(ctx context.Context, b *base, dialect string) error {
 		return err
 	}
 
+	if done[78] && !done[-1] {
+		cols, err := b.tableColumns(ctx, b.db, "receipts")
+		if err != nil && !errors.Is(err, errNoTable) {
+			return err
+		}
+		if len(cols) > 0 {
+			// В 1.13.0-f1…f4 номера 78–81 принадлежали форку. Перенос
+			// одним UPDATE оставляет корректный журнал даже при перезапуске.
+			if _, err := b.db.ExecContext(ctx, "UPDATE schema_migrations SET version = 77 - version WHERE version BETWEEN 78 AND 81"); err != nil {
+				return fmt.Errorf("перенос миграций форка: %w", err)
+			}
+			done, err = appliedVersions(ctx, b)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	for _, name := range names {
 		version, err := strconv.Atoi(strings.SplitN(name, "_", 2)[0])
 		if err != nil {

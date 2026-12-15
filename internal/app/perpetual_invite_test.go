@@ -280,6 +280,23 @@ func TestPerpetualInvite_ExistingAccountKeepsLimits(t *testing.T) {
 
 // Уже допущенный платник: приглашение списано, Бессрочная выдана, запись
 // автопродления удалена целиком.
+func TestPerpetualInvite_ReplacesTraffic(t *testing.T) {
+	a, _, fs, pp := pinvApp(t)
+	ctx := context.Background()
+	perpetualInvite(t, fs, "traffic", 1)
+	_ = fs.UpsertUser(ctx, pinvFriend)
+	_ = fs.SetWhitelisted(ctx, pinvFriend, true)
+	_ = fs.SetUserSnapshot(ctx, pinvFriend, &model.PlanSnapshot{Code: "pack", Kind: model.PlanKindTraffic})
+	pp.seed(pinvFriend, remnawave.EternalExpire)
+	if a.subPerpetual(ctx, pinvFriend) {
+		t.Fatal("трафик-тариф принят за безлимит")
+	}
+	a.handleMessage(ctx, startMsg(pinvFriend, "Друг", "inv_traffic"))
+	if !a.subPerpetual(ctx, pinvFriend) || a.onTrafficPlan(ctx, pinvFriend) {
+		t.Fatal("после безлимита остался трафик-тариф")
+	}
+}
+
 func TestPerpetualInvite_UpgradeAdmitted(t *testing.T) {
 	a, fm, fs, pp := pinvApp(t)
 	ctx := context.Background()

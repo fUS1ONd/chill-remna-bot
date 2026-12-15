@@ -31,6 +31,9 @@ type Storage interface {
 	UpsertUser(ctx context.Context, telegramID int64) error
 
 	SetUserInfo(ctx context.Context, telegramID int64, username, firstName string) error
+	// FillUserInfo записывает имя и @username, только если оба пусты, и
+	// больше в строке пользователя ничего не меняет.
+	FillUserInfo(ctx context.Context, telegramID int64, username, firstName string) error
 	GetUser(ctx context.Context, telegramID int64) (*model.User, error)
 	SetP2PApproved(ctx context.Context, telegramID int64, approved bool) error
 
@@ -76,6 +79,9 @@ type Storage interface {
 	// BroadcastAudience — те же получатели, что у AllUserIDs, с полями для
 	// выбора по подписке: срок, вид срока и снимок сделки.
 	BroadcastAudience(ctx context.Context) ([]model.User, error)
+	// PlanAudience — для сводки по тарифам: без отметки «бот заблокирован» и
+	// только те, у кого был срок подписки.
+	PlanAudience(ctx context.Context) ([]model.User, error)
 	// SetUnreachable помечает, что Telegram ответил «чат недоступен». Это НЕ
 	// бан: доступ к боту не закрывается, метка только выводит человека из
 	// рассылки и снимается любым его сообщением.
@@ -125,12 +131,29 @@ type Storage interface {
 	PurgeEmailTokens(ctx context.Context, before string) error
 	AccountFootprint(ctx context.Context, tgID int64) (AccountFootprint, error)
 	MoveAccount(ctx context.Context, from, to int64) error
+	// PruneWebUsers удаляет аккаунты кабинета, заведённые раньше before, у
+	// которых нет пользователя в боте, и возвращает их число.
+	PruneWebUsers(ctx context.Context, before string) (int64, error)
 	GetPromo(ctx context.Context, code string) (*model.PromoCode, error)
 	ListPromos(ctx context.Context) ([]model.PromoCode, error)
+	// DeletePromo стирает код вместе с историей его активаций: код с тем же
+	// именем, созданный потом, — новый, и старые активации на него не
+	// переносятся.
 	DeletePromo(ctx context.Context, code string) error
 	PromoRedeemedBy(ctx context.Context, code string, telegramID int64) (bool, error)
-	RedeemPromo(ctx context.Context, code string, telegramID int64) (bool, error)
+	// RedeemPromo закрепляет код за человеком; source — место активации
+	// (model.PromoSource*, пусто — неизвестно).
+	RedeemPromo(ctx context.Context, code string, telegramID int64, source string) (bool, error)
+	// RedeemPromoAt — перенос истории из другого бота: то же закрепление с
+	// заданным временем (RFC3339, пусто — сейчас). Лимит соблюдается, а
+	// отключённость кода — нет: активация уже случилась.
+	RedeemPromoAt(ctx context.Context, code string, telegramID int64, source, at string) (bool, error)
 	ReleasePromo(ctx context.Context, code string, telegramID int64) error
+	// SetPromoDisabled отключает (on=true) или включает код обратно.
+	SetPromoDisabled(ctx context.Context, code string, on bool) error
+	// PromoRedemptions — активации кода, новые первыми, и их общее число.
+	// limit <= 0 — только число.
+	PromoRedemptions(ctx context.Context, code string, limit, offset int) ([]model.PromoRedemption, int, error)
 
 	DeletePaymentsByUser(ctx context.Context, telegramID int64) error
 	// DeletePayment удаляет один платёж по id: снимает барьер идемпотентности,
@@ -185,6 +208,10 @@ type Storage interface {
 	AddPaymentAndBalance(ctx context.Context, p *model.Payment, kopecks int64) error
 	SetPaymentStatus(ctx context.Context, extID, status string) error
 	ListPayments(ctx context.Context, limit, offset int) ([]model.Payment, int, error)
+	// ListUserPayments — платежи одного пользователя, новые сверху, и их число.
+	ListUserPayments(ctx context.Context, telegramID int64, limit, offset int) ([]model.Payment, int, error)
+	// GetPayment — платёж по номеру; nil — такого нет.
+	GetPayment(ctx context.Context, id int64) (*model.Payment, error)
 	HasPaidPayment(ctx context.Context, telegramID int64) (bool, error)
 	SetUserSnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error
 	ListSubRepairTargets(ctx context.Context) ([]SubRepairTarget, error)
@@ -252,6 +279,12 @@ type Storage interface {
 	ResolvePending(ctx context.Context, id int64) error
 
 	PendingByExtID(ctx context.Context, extID string) (*model.PendingInvoice, error)
+
+	AddTrafficInvoice(ctx context.Context, p *model.PendingInvoice) error
+	ListUnresolvedTraffic(ctx context.Context, createdBefore string, limit int) ([]model.PendingInvoice, error)
+	ResolveTraffic(ctx context.Context, id int64) error
+	TrafficInvoiceByExtID(ctx context.Context, extID string) (*model.PendingInvoice, error)
+	ListUserTraffic(ctx context.Context, telegramID int64, since string, limit int) ([]model.PendingInvoice, error)
 
 	AddPayLog(ctx context.Context, e *model.PayLogEntry) error
 	PayLogs(ctx context.Context, extID string, telegramID int64, limit int) ([]model.PayLogEntry, error)
@@ -454,6 +487,17 @@ func (b *base) SetUserInfo(ctx context.Context, telegramID int64, username, firs
 	// же: отдельного места, где видно «вернулся», в боте нет.
 	_, err := b.db.ExecContext(ctx,
 		"UPDATE users SET username = "+b.ph(1)+", first_name = "+b.ph(2)+", unreachable_at = '' WHERE telegram_id = "+b.ph(3),
+		username, firstName, telegramID)
+	return err
+}
+
+// FillUserInfo — имя из виджета входа на сайте. В отличие от SetUserInfo не
+// снимает отметку «чат недоступен»: вход на сайт не значит, что человек
+// написал боту.
+func (b *base) FillUserInfo(ctx context.Context, telegramID int64, username, firstName string) error {
+	_, err := b.db.ExecContext(ctx,
+		"UPDATE users SET username = "+b.ph(1)+", first_name = "+b.ph(2)+" WHERE telegram_id = "+b.ph(3)+
+			" AND username = '' AND first_name = ''",
 		username, firstName, telegramID)
 	return err
 }
@@ -686,10 +730,17 @@ func (b *base) SetTrialUsed(ctx context.Context, telegramID int64, ts string) er
 	if ts == "" {
 		return nil
 	}
-	_, err := b.db.ExecContext(ctx,
+	res, err := b.db.ExecContext(ctx,
 		"UPDATE users SET trial_used_at = "+b.ph(1)+" WHERE telegram_id = "+b.ph(2),
 		ts, telegramID)
-	return err
+	if err != nil {
+		return err
+	}
+	// Без строки отметка теряется, и триал выдался бы снова.
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return fmt.Errorf("пользователь %d не найден", telegramID)
+	}
+	return nil
 }
 
 func (b *base) SetSubExpiry(ctx context.Context, telegramID int64, expireAt, kind string) error {
@@ -1071,17 +1122,63 @@ func (b *base) ListPayments(ctx context.Context, limit, offset int) ([]model.Pay
 	return out, total, rows.Err()
 }
 
+func (b *base) ListUserPayments(ctx context.Context, telegramID int64, limit, offset int) ([]model.Payment, int, error) {
+	var total int
+	if err := b.db.QueryRowContext(ctx,
+		"SELECT COUNT(1) FROM payments WHERE telegram_id = "+b.ph(1), telegramID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := b.db.QueryContext(ctx,
+		"SELECT "+paymentCols+" FROM payments WHERE telegram_id = "+b.ph(1)+
+			" ORDER BY created_at DESC, id DESC LIMIT "+b.ph(2)+" OFFSET "+b.ph(3),
+		telegramID, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []model.Payment
+	for rows.Next() {
+		var p model.Payment
+		var snapRaw string
+		if err := rows.Scan(&p.ID, &p.TelegramID, &p.Method, &p.Months, &p.Amount, &p.Status, &p.Comment, &p.ExtID, &p.CreatedAt, &snapRaw, &p.CapturedAt); err != nil {
+			return nil, 0, err
+		}
+		p.Snapshot = model.DecodePlanSnapshot(snapRaw)
+		out = append(out, p)
+	}
+	return out, total, rows.Err()
+}
+
+func (b *base) GetPayment(ctx context.Context, id int64) (*model.Payment, error) {
+	p := &model.Payment{}
+	var snapRaw string
+	err := b.db.QueryRowContext(ctx,
+		"SELECT "+paymentCols+" FROM payments WHERE id = "+b.ph(1), id).
+		Scan(&p.ID, &p.TelegramID, &p.Method, &p.Months, &p.Amount, &p.Status, &p.Comment, &p.ExtID, &p.CreatedAt, &snapRaw, &p.CapturedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.Snapshot = model.DecodePlanSnapshot(snapRaw)
+	return p, nil
+}
+
 // subPaymentCond отбирает платежи, которые действительно являются покупкой
 // подписки. Триал (`method='trial'`) и пополнения баланса пишутся в ту же
 // таблицу с months = 0 — без этого условия они попадали и в «популярный
 // тариф», и в признак «пользователь платил».
 const subPaymentCond = " AND months > 0"
 
+const trafficSnapLike = `%"kind":"traffic"%`
+
 func (b *base) MostPopularPlan(ctx context.Context) (int, int, error) {
+	cond := subPaymentCond + " AND method <> " + b.ph(2) + " AND plan_snapshot NOT LIKE " + b.ph(3)
 	var total int
 	if err := b.db.QueryRowContext(ctx,
-		"SELECT COUNT(1) FROM payments WHERE status = "+b.ph(1)+subPaymentCond,
-		model.PaymentPaid).Scan(&total); err != nil {
+		"SELECT COUNT(1) FROM payments WHERE status = "+b.ph(1)+cond,
+		model.PaymentPaid, model.PayMethodGrant, trafficSnapLike).Scan(&total); err != nil {
 		return 0, 0, err
 	}
 	if total == 0 {
@@ -1089,9 +1186,9 @@ func (b *base) MostPopularPlan(ctx context.Context) (int, int, error) {
 	}
 	var months int
 	err := b.db.QueryRowContext(ctx,
-		"SELECT months FROM payments WHERE status = "+b.ph(1)+subPaymentCond+
+		"SELECT months FROM payments WHERE status = "+b.ph(1)+cond+
 			" GROUP BY months ORDER BY COUNT(1) DESC, months ASC LIMIT 1",
-		model.PaymentPaid).Scan(&months)
+		model.PaymentPaid, model.PayMethodGrant, trafficSnapLike).Scan(&months)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, total, nil
 	}
@@ -1104,16 +1201,19 @@ func (b *base) MostPopularPlan(ctx context.Context) (int, int, error) {
 func (b *base) HasPaidPayment(ctx context.Context, telegramID int64) (bool, error) {
 	var n int
 	err := b.db.QueryRowContext(ctx,
-		"SELECT COUNT(1) FROM payments WHERE telegram_id = "+b.ph(1)+" AND status = "+b.ph(2)+subPaymentCond,
-		telegramID, model.PaymentPaid).Scan(&n)
+		"SELECT COUNT(1) FROM payments WHERE telegram_id = "+b.ph(1)+" AND status = "+b.ph(2)+subPaymentCond+
+			" AND method <> "+b.ph(3),
+		telegramID, model.PaymentPaid, model.PayMethodGrant).Scan(&n)
 	return n > 0, err
 }
 
+// PaidPayments — оплаты, которые принесли деньги: без записей о триале и без
+// выданных администратором подписок.
 func (b *base) PaidPayments(ctx context.Context) ([]model.Payment, error) {
 	rows, err := b.db.QueryContext(ctx,
 		"SELECT "+paymentCols+" FROM payments "+
-			"WHERE status = "+b.ph(1)+" ORDER BY created_at DESC",
-		model.PaymentPaid)
+			"WHERE status = "+b.ph(1)+" AND method <> "+b.ph(2)+" AND method <> "+b.ph(3)+" ORDER BY created_at DESC",
+		model.PaymentPaid, model.PayMethodTrial, model.PayMethodGrant)
 	if err != nil {
 		return nil, err
 	}
@@ -1422,8 +1522,9 @@ type Snapshot struct {
 	// AutoPays и Pendings раньше в снимок не входили: после переезда базы
 	// или восстановления из бэкапа подключённые автосписания пропадали, а
 	// незакрытые счета переставали добиваться реконсилятором.
-	AutoPays []model.AutoPay
-	Pendings []model.PendingInvoice
+	AutoPays        []model.AutoPay
+	Pendings        []model.PendingInvoice
+	TrafficInvoices []model.PendingInvoice
 	// Plans — справочник тарифов. В снимок входит с самого появления таблицы:
 	// без него переезд базы стирал бы всю тарифную сетку.
 	Plans []model.Plan
@@ -1454,6 +1555,7 @@ type PromoUse struct {
 	Code       string
 	TelegramID int64
 	CreatedAt  string
+	Source     string
 }
 
 // InvoiceSnap — строка условий выставленного счёта для снимка базы.
@@ -1622,7 +1724,7 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 	}
 	for intentRows.Next() {
 		var in model.PurchaseIntent
-		if err := intentRows.Scan(&in.TelegramID, &in.PlanCode, &in.Months, &in.Days, &in.CreatedAt, &in.ShownPrice); err != nil {
+		if err := intentRows.Scan(&in.TelegramID, &in.PlanCode, &in.Months, &in.Days, &in.CreatedAt, &in.ShownPrice, &in.PackID); err != nil {
 			_ = intentRows.Close()
 			return nil, err
 		}
@@ -1672,13 +1774,13 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 	}
 	_ = wrows.Close()
 
-	urows2, err := b.db.QueryContext(ctx, "SELECT code, telegram_id, created_at FROM promo_redemptions")
+	urows2, err := b.db.QueryContext(ctx, "SELECT code, telegram_id, created_at, source FROM promo_redemptions")
 	if err != nil {
 		return nil, err
 	}
 	for urows2.Next() {
 		var u PromoUse
-		if err := urows2.Scan(&u.Code, &u.TelegramID, &u.CreatedAt); err != nil {
+		if err := urows2.Scan(&u.Code, &u.TelegramID, &u.CreatedAt, &u.Source); err != nil {
 			_ = urows2.Close()
 			return nil, err
 		}
@@ -1755,6 +1857,24 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 		return nil, err
 	}
 	_ = irows.Close()
+
+	trows, err := b.db.QueryContext(ctx, "SELECT "+trafficInvCols+" FROM traffic_invoices")
+	if err != nil {
+		return nil, err
+	}
+	for trows.Next() {
+		p, err := scanTrafficInvoice(trows)
+		if err != nil {
+			_ = trows.Close()
+			return nil, err
+		}
+		snap.TrafficInvoices = append(snap.TrafficInvoices, *p)
+	}
+	if err := trows.Err(); err != nil {
+		_ = trows.Close()
+		return nil, err
+	}
+	_ = trows.Close()
 
 	return snap, nil
 }
@@ -1852,8 +1972,8 @@ func (b *base) Import(ctx context.Context, s *Snapshot) error {
 	}
 	for i := range s.PromoUses {
 		if _, err := b.db.ExecContext(ctx,
-			"INSERT INTO promo_redemptions (code, telegram_id, created_at) VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+")",
-			s.PromoUses[i].Code, s.PromoUses[i].TelegramID, s.PromoUses[i].CreatedAt); err != nil && !isUniqueViolation(err) {
+			"INSERT INTO promo_redemptions (code, telegram_id, created_at, source) VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+")",
+			s.PromoUses[i].Code, s.PromoUses[i].TelegramID, s.PromoUses[i].CreatedAt, s.PromoUses[i].Source); err != nil && !isUniqueViolation(err) {
 			return err
 		}
 	}
@@ -1874,6 +1994,11 @@ func (b *base) Import(ctx context.Context, s *Snapshot) error {
 			"INSERT INTO pending_invoices (id, method, ext_id, telegram_id, months, created_at, resolved, purpose, kopecks, plan_snapshot) "+
 				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+", "+b.ph(10)+")",
 			p.ID, p.Method, p.ExtID, p.TelegramID, p.Months, p.CreatedAt, boolToInt(p.Resolved), p.Purpose, p.Kopecks, p.Snapshot.Encode()); err != nil && !isUniqueViolation(err) {
+			return err
+		}
+	}
+	for i := range s.TrafficInvoices {
+		if err := b.AddTrafficInvoice(ctx, &s.TrafficInvoices[i]); err != nil && !isUniqueViolation(err) {
 			return err
 		}
 	}
@@ -2323,6 +2448,94 @@ func (b *base) PendingByExtID(ctx context.Context, extID string) (*model.Pending
 	return p, nil
 }
 
+const trafficInvCols = "id, method, ext_id, telegram_id, purpose, kopecks, plan_snapshot, created_at, resolved"
+
+func (b *base) AddTrafficInvoice(ctx context.Context, p *model.PendingInvoice) error {
+	if p.ID == 0 {
+		p.ID = time.Now().UnixNano()
+	}
+	if p.CreatedAt == "" {
+		p.CreatedAt = nowStr()
+	}
+	_, err := b.db.ExecContext(ctx,
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		"INSERT INTO traffic_invoices ("+trafficInvCols+") VALUES ("+
+			b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
+		p.ID, p.Method, p.ExtID, p.TelegramID, p.Purpose, p.Kopecks, p.Snapshot.Encode(), p.CreatedAt, boolToInt(p.Resolved))
+	return err
+}
+
+func scanTrafficInvoice(row scanRow) (*model.PendingInvoice, error) {
+	var p model.PendingInvoice
+	var snapRaw string
+	var resolved int
+	if err := row.Scan(&p.ID, &p.Method, &p.ExtID, &p.TelegramID, &p.Purpose, &p.Kopecks, &snapRaw, &p.CreatedAt, &resolved); err != nil {
+		return nil, err
+	}
+	p.Snapshot = model.DecodePlanSnapshot(snapRaw)
+	p.Resolved = resolved != 0
+	return &p, nil
+}
+
+func (b *base) ListUnresolvedTraffic(ctx context.Context, createdBefore string, limit int) ([]model.PendingInvoice, error) {
+	rows, err := b.db.QueryContext(ctx,
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		"SELECT "+trafficInvCols+" FROM traffic_invoices WHERE resolved = 0 AND created_at <= "+b.ph(1)+
+			" ORDER BY created_at ASC LIMIT "+b.ph(2), createdBefore, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.PendingInvoice
+	for rows.Next() {
+		p, err := scanTrafficInvoice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+func (b *base) ResolveTraffic(ctx context.Context, id int64) error {
+	_, err := b.db.ExecContext(ctx,
+		"UPDATE traffic_invoices SET resolved = 1 WHERE id = "+b.ph(1), id)
+	return err
+}
+
+func (b *base) ListUserTraffic(ctx context.Context, telegramID int64, since string, limit int) ([]model.PendingInvoice, error) {
+	rows, err := b.db.QueryContext(ctx,
+		"SELECT "+trafficInvCols+" FROM traffic_invoices WHERE resolved = 0 AND telegram_id = "+b.ph(1)+
+			" AND created_at >= "+b.ph(2)+" ORDER BY created_at DESC LIMIT "+b.ph(3),
+		telegramID, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.PendingInvoice
+	for rows.Next() {
+		p, err := scanTrafficInvoice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+func (b *base) TrafficInvoiceByExtID(ctx context.Context, extID string) (*model.PendingInvoice, error) {
+	if extID == "" {
+		return nil, nil
+	}
+	p, err := scanTrafficInvoice(b.db.QueryRowContext(ctx,
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значение передаётся биндовым параметром
+		"SELECT "+trafficInvCols+" FROM traffic_invoices WHERE ext_id = "+b.ph(1)+" ORDER BY id DESC LIMIT 1", extID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return p, err
+}
+
 func (b *base) SetReferredBy(ctx context.Context, telegramID, referrerID int64) error {
 	_, err := b.db.ExecContext(ctx,
 		"UPDATE users SET referred_by = "+b.ph(1)+" WHERE telegram_id = "+b.ph(2)+" AND referred_by = 0",
@@ -2348,8 +2561,9 @@ func (b *base) SetRefOnPay(ctx context.Context, telegramID int64) error {
 func (b *base) HasPaidPaymentSince(ctx context.Context, telegramID int64, since string) (bool, error) {
 	var n int
 	err := b.db.QueryRowContext(ctx,
-		"SELECT COUNT(1) FROM payments WHERE telegram_id = "+b.ph(1)+" AND status = "+b.ph(2)+" AND created_at >= "+b.ph(3),
-		telegramID, model.PaymentPaid, since).Scan(&n)
+		"SELECT COUNT(1) FROM payments WHERE telegram_id = "+b.ph(1)+" AND status = "+b.ph(2)+" AND created_at >= "+b.ph(3)+
+			" AND method <> "+b.ph(4)+" AND method <> "+b.ph(5),
+		telegramID, model.PaymentPaid, since, model.PayMethodTrial, model.PayMethodGrant).Scan(&n)
 	return n > 0, err
 }
 
@@ -2421,9 +2635,18 @@ func (b *base) AllUserIDs(ctx context.Context) ([]int64, error) {
 	return ids, rows.Err()
 }
 
+const audienceQuery = "SELECT telegram_id, sub_expire_at, notify_kind, plan_snapshot FROM users WHERE blocked = 0"
+
 func (b *base) BroadcastAudience(ctx context.Context) ([]model.User, error) {
-	rows, err := b.db.QueryContext(ctx,
-		"SELECT telegram_id, sub_expire_at, notify_kind, plan_snapshot FROM users WHERE blocked = 0 AND unreachable_at = ''")
+	return b.audience(ctx, audienceQuery+" AND unreachable_at = ''")
+}
+
+func (b *base) PlanAudience(ctx context.Context) ([]model.User, error) {
+	return b.audience(ctx, audienceQuery+" AND sub_expire_at <> ''")
+}
+
+func (b *base) audience(ctx context.Context, query string) ([]model.User, error) {
+	rows, err := b.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -2505,32 +2728,36 @@ func (b *base) CreatePromo(ctx context.Context, p *model.PromoCode) error {
 	if p.CreatedAt == "" {
 		p.CreatedAt = nowStr()
 	}
+	// Повторное создание кода с тем же именем — это новые условия, и код
+	// снова активен: disabled переписывается вместе с ними.
 	_, err := b.db.ExecContext(ctx,
-		"INSERT INTO promo_codes (code, kind, value, max_uses, used, expires_at, created_at) "+
-			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+") "+
+		"INSERT INTO promo_codes (code, kind, value, max_uses, used, expires_at, created_at, disabled) "+
+			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+") "+
 			"ON CONFLICT (code) DO UPDATE SET kind = excluded.kind, value = excluded.value, "+
-			"max_uses = excluded.max_uses, expires_at = excluded.expires_at",
-		p.Code, p.Kind, p.Value, p.MaxUses, p.Used, p.ExpiresAt, p.CreatedAt)
+			"max_uses = excluded.max_uses, expires_at = excluded.expires_at, disabled = excluded.disabled",
+		p.Code, p.Kind, p.Value, p.MaxUses, p.Used, p.ExpiresAt, p.CreatedAt, boolToInt(p.Disabled))
 	return err
 }
 
 func (b *base) GetPromo(ctx context.Context, code string) (*model.PromoCode, error) {
 	var p model.PromoCode
+	var disabled int
 	err := b.db.QueryRowContext(ctx,
-		"SELECT code, kind, value, max_uses, used, expires_at, created_at FROM promo_codes WHERE code = "+b.ph(1), code).
-		Scan(&p.Code, &p.Kind, &p.Value, &p.MaxUses, &p.Used, &p.ExpiresAt, &p.CreatedAt)
+		"SELECT code, kind, value, max_uses, used, expires_at, created_at, disabled FROM promo_codes WHERE code = "+b.ph(1), code).
+		Scan(&p.Code, &p.Kind, &p.Value, &p.MaxUses, &p.Used, &p.ExpiresAt, &p.CreatedAt, &disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	p.Disabled = disabled != 0
 	return &p, nil
 }
 
 func (b *base) ListPromos(ctx context.Context) ([]model.PromoCode, error) {
 	rows, err := b.db.QueryContext(ctx,
-		"SELECT code, kind, value, max_uses, used, expires_at, created_at FROM promo_codes ORDER BY created_at DESC")
+		"SELECT code, kind, value, max_uses, used, expires_at, created_at, disabled FROM promo_codes ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -2538,17 +2765,32 @@ func (b *base) ListPromos(ctx context.Context) ([]model.PromoCode, error) {
 	var out []model.PromoCode
 	for rows.Next() {
 		var p model.PromoCode
-		if err := rows.Scan(&p.Code, &p.Kind, &p.Value, &p.MaxUses, &p.Used, &p.ExpiresAt, &p.CreatedAt); err != nil {
+		var disabled int
+		if err := rows.Scan(&p.Code, &p.Kind, &p.Value, &p.MaxUses, &p.Used, &p.ExpiresAt, &p.CreatedAt, &disabled); err != nil {
 			return nil, err
 		}
+		p.Disabled = disabled != 0
 		out = append(out, p)
 	}
 	return out, rows.Err()
 }
 
 func (b *base) DeletePromo(ctx context.Context, code string) error {
-	_, err := b.db.ExecContext(ctx, "DELETE FROM promo_codes WHERE code = "+b.ph(1), code)
-	return err
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Сначала код: его строка остаётся заблокированной до конца транзакции,
+	// и одновременная активация не допишет себя в историю мимо удаления —
+	// её UPDATE дождётся, не найдёт кода и снимет свою запись сама.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM promo_codes WHERE code = "+b.ph(1), code); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM promo_redemptions WHERE code = "+b.ph(1), code); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (b *base) PromoRedeemedBy(ctx context.Context, code string, telegramID int64) (bool, error) {
@@ -2561,19 +2803,41 @@ func (b *base) PromoRedeemedBy(ctx context.Context, code string, telegramID int6
 
 // RedeemPromo закрепляет код за пользователем: первичный ключ
 // promo_redemptions не даёт активировать дважды, условный UPDATE — превысить
-// лимит активаций. false без ошибки — код уже активирован этим пользователем
-// либо лимит исчерпан.
-func (b *base) RedeemPromo(ctx context.Context, code string, telegramID int64) (bool, error) {
+// лимит активаций. false без ошибки — код уже активирован этим пользователем,
+// лимит исчерпан либо код отключён.
+func (b *base) RedeemPromo(ctx context.Context, code string, telegramID int64, source string) (bool, error) {
+	return b.redeemPromo(ctx, code, telegramID, source, "", false)
+}
+
+func (b *base) RedeemPromoAt(ctx context.Context, code string, telegramID int64, source, at string) (bool, error) {
+	return b.redeemPromo(ctx, code, telegramID, source, at, true)
+}
+
+// redeemPromo — общее закрепление; history — перенос уже случившейся
+// активации: отключённый код ей не мешает.
+func (b *base) redeemPromo(ctx context.Context, code string, telegramID int64, source, at string, history bool) (bool, error) {
+	// Время в истории сортируется строкой — только RFC3339 UTC, иное
+	// заменяется текущим.
+	if t, err := time.Parse(time.RFC3339, at); err == nil {
+		at = t.UTC().Format(time.RFC3339)
+	} else {
+		at = nowStr()
+	}
 	if _, err := b.db.ExecContext(ctx,
-		"INSERT INTO promo_redemptions (code, telegram_id, created_at) VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+")",
-		code, telegramID, nowStr()); err != nil {
+		"INSERT INTO promo_redemptions (code, telegram_id, created_at, source) VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+")",
+		code, telegramID, at, source); err != nil {
 		if isUniqueViolation(err) {
 			return false, nil
 		}
 		return false, err
 	}
-	res, err := b.db.ExecContext(ctx,
-		"UPDATE promo_codes SET used = used + 1 WHERE code = "+b.ph(1)+" AND (max_uses = 0 OR used < max_uses)", code)
+	// disabled = 0 в том же условии: отключение посреди активации не
+	// пропустит её мимо.
+	q := "UPDATE promo_codes SET used = used + 1 WHERE code = " + b.ph(1) + " AND disabled = 0 AND (max_uses = 0 OR used < max_uses)"
+	if history {
+		q = "UPDATE promo_codes SET used = used + 1 WHERE code = " + b.ph(1) + " AND (max_uses = 0 OR used < max_uses)"
+	}
+	res, err := b.db.ExecContext(ctx, q, code)
 	if err == nil {
 		var n int64
 		if n, err = res.RowsAffected(); err == nil && n > 0 {
@@ -2590,6 +2854,41 @@ func (b *base) ReleasePromo(ctx context.Context, code string, telegramID int64) 
 	_, err := b.db.ExecContext(ctx,
 		"UPDATE promo_codes SET used = used - 1 WHERE code = "+b.ph(1)+" AND used > 0", code)
 	return err
+}
+
+func (b *base) SetPromoDisabled(ctx context.Context, code string, on bool) error {
+	_, err := b.db.ExecContext(ctx,
+		"UPDATE promo_codes SET disabled = "+b.ph(1)+" WHERE code = "+b.ph(2), boolToInt(on), code)
+	return err
+}
+
+func (b *base) PromoRedemptions(ctx context.Context, code string, limit, offset int) ([]model.PromoRedemption, int, error) {
+	var total int
+	if err := b.db.QueryRowContext(ctx,
+		"SELECT COUNT(1) FROM promo_redemptions WHERE code = "+b.ph(1), code).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if limit <= 0 || total == 0 {
+		return nil, total, nil
+	}
+	rows, err := b.db.QueryContext(ctx,
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		"SELECT telegram_id, created_at, source FROM promo_redemptions WHERE code = "+b.ph(1)+
+			" ORDER BY created_at DESC, telegram_id LIMIT "+b.ph(2)+" OFFSET "+b.ph(3),
+		code, limit, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var out []model.PromoRedemption
+	for rows.Next() {
+		var r model.PromoRedemption
+		if err := rows.Scan(&r.TelegramID, &r.CreatedAt, &r.Source); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
 }
 
 func (b *base) dropRedemption(ctx context.Context, code string, telegramID int64) {

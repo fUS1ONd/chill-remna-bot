@@ -165,16 +165,16 @@ func TestPerpetualMiniDTO(t *testing.T) {
 	if ap := a.MiniAutoPay(ctx, perpetualUID); ap.Available || ap.On || ap.CanEnable {
 		t.Errorf("бессрочному отдано автопродление: %+v", ap)
 	}
-	if w := a.MiniWallet(ctx, perpetualUID); w.TopUpOn {
+	if w := a.MiniWallet(ctx, perpetualUID, false); w.TopUpOn {
 		t.Errorf("бессрочному открыто пополнение: %+v", w)
 	}
-	if o := a.MiniTopUpOptions(ctx, perpetualUID); len(o.Amounts) != 0 {
+	if o := a.MiniTopUpOptions(ctx, perpetualUID, false); len(o.Amounts) != 0 {
 		t.Errorf("бессрочному отданы суммы пополнения: %+v", o)
 	}
 	for name, r := range map[string]func() bool{
 		"триал": func() bool { return a.MiniTrial(ctx, perpetualUID).OK },
 		"покупка": func() bool {
-			return a.MiniCheckout(ctx, perpetualUID, model.PlanCodeBase, 1, model.PayMethodYooKassa, "", false, false).OK
+			return a.MiniCheckout(ctx, perpetualUID, model.PlanCodeBase, 1, "", model.PayMethodYooKassa, "", false, false).OK
 		},
 		"пополнение":    func() bool { return a.MiniTopUp(ctx, perpetualUID, 10000, model.PayMethodYooKassa, false).OK },
 		"автопродление": func() bool { return a.MiniSetAutoPay(ctx, perpetualUID, true).OK },

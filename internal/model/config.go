@@ -198,9 +198,13 @@ type BotConfig struct {
 	// хранится в AccessMode, NormalizeAccess синхронизирует их в обе стороны.
 	WhitelistMode bool `json:"whitelist_mode"`
 	// AccessMode — режим публичности бота: public / invite / whitelist.
-	AccessMode string        `json:"access_mode"`
-	Pricing    Pricing       `json:"pricing"`
-	Welcome    WelcomeConfig `json:"welcome"`
+	AccessMode string `json:"access_mode"`
+	// RefAccess — в режиме «по приглашениям» реферальная ссылка ref_<id>
+	// работает как приглашение: новичок, пришедший по ссылке человека с
+	// доступом, получает доступ сам, а пригласивший записывается как обычно.
+	RefAccess bool          `json:"ref_access,omitempty"`
+	Pricing   Pricing       `json:"pricing"`
+	Welcome   WelcomeConfig `json:"welcome"`
 
 	PremiumEmoji map[string]string `json:"premium_emoji"`
 	// PremiumButtons — ставить премиум-эмодзи из PremiumEmoji значком на
@@ -212,6 +216,10 @@ type BotConfig struct {
 	SubscriptionDomain string `json:"subscription_domain"`
 
 	Contact ContactConfig `json:"contact"`
+
+	// MenuButtons — свои кнопки админа в главном меню пользователя: внешние
+	// ссылки и мини-аппы.
+	MenuButtons MenuButtonsConfig `json:"menu_buttons"`
 
 	Legal LegalConfig `json:"legal"`
 
@@ -236,6 +244,9 @@ type BotConfig struct {
 	Mail MailConfig `json:"mail"`
 
 	Wallet WalletConfig `json:"wallet"`
+
+	// PayAccess — где показывать способы оплаты (Telegram или сайт).
+	PayAccess PayAccessConfig `json:"pay_access"`
 
 	// Texts — свои тексты админа (раздел «Тексты бота»).
 	Texts TextsConfig `json:"texts"`
@@ -467,6 +478,11 @@ type TrialConfig struct {
 	// период. 0 выключает возврат: без потолка тот, кто никогда не купит,
 	// крутил бы триал бесконечно.
 	ResetUnusedMax int `json:"reset_unused_max,omitempty"`
+	// Email — выдавать пробный период и аккаунтам кабинета по почте (только с
+	// подтверждённой почтой или одобренным администратором). ⚠ Поле живёт в
+	// конфиге-блобе: старый образ его выбрасывает, и триал по почте
+	// выключается.
+	Email bool `json:"email,omitempty"`
 }
 
 type SubscriptionPlan struct {
@@ -610,6 +626,10 @@ const (
 	// PayMethodTrial — запись о выданном пробном периоде. Денег за ней нет:
 	// все выборки «человек нам платил» обязаны её исключать.
 	PayMethodTrial = "trial"
+	// PayMethodGrant — подписка, выданная администратором без оплаты. Это
+	// сделка (по ней продлевают и сверяют лимиты), но не деньги: выборки
+	// выручки и «человек платил» обязаны её исключать.
+	PayMethodGrant = "grant"
 )
 
 const (
@@ -946,7 +966,26 @@ type PromoCode struct {
 	Used      int
 	ExpiresAt string
 	CreatedAt string
+	// Disabled — код отключён админом: активировать его нельзя, но он и все
+	// его активации остаются на месте, и код можно включить обратно.
+	Disabled bool
 }
+
+// PromoRedemption — одна активация промокода: кто, когда и откуда.
+type PromoRedemption struct {
+	TelegramID int64
+	CreatedAt  string
+	// Source — где активировали (PromoSource*); пусто — активация записана до
+	// того, как место стали запоминать, или перенесена импортом.
+	Source string
+}
+
+// Место активации промокода.
+const (
+	PromoSourceBot     = "bot"
+	PromoSourceMiniApp = "miniapp"
+	PromoSourceWeb     = "web"
+)
 
 const (
 	PromoKindBalance = "balance"
@@ -1151,6 +1190,14 @@ type WalletConfig struct {
 	// HideForecast прячет блок «На сколько хватит» в кошельке. Нулевое
 	// значение — блок показан, как до появления настройки.
 	HideForecast bool `json:"hide_forecast,omitempty"`
+}
+
+// PayAccessConfig — способы оплаты, снятые с одного из мест: Telegram (чат и
+// мини-апп) или сайт (веб-кабинет). Хранятся именно снятые: у конфигов без
+// настройки списки пустые, и всё показывается везде, как раньше.
+type PayAccessConfig struct {
+	TelegramOff []string `json:"telegram_off,omitempty"`
+	WebOff      []string `json:"web_off,omitempty"`
 }
 
 // NormalizeWallet включает пополнение для всех, кто обновился с версии без

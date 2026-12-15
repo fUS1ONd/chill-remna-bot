@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"html"
 	"regexp"
 	"strings"
 	"time"
@@ -50,8 +51,9 @@ func (a *App) legalAccepted(ctx context.Context, chatID int64) bool {
 	u, err := a.store.GetUser(ctx, chatID)
 	if err != nil || u == nil {
 		// Пользователя ещё нет в базе (или база недоступна) — гейт не вешаем:
-		// иначе первая же ошибка хранилища закрывала бы бота целиком.
-		return true
+		// иначе первая же ошибка хранилища закрывала бы бота целиком. Админ в
+		// превью без записи — как новичок, которому документы показывают.
+		return err != nil || !a.inPreview(chatID)
 	}
 	return u.TermsAcceptedAt != ""
 }
@@ -127,7 +129,7 @@ func legalDocParts(lang string, it model.LegalItem) []string {
 		lines = splitLegalLines(legalTelegramHTML(it.Doc.Text))
 	}
 	if it.Doc.URL != "" {
-		lines = append(lines, "", i18n.T(lang, "legal.read_full", html_(it.Doc.URL)))
+		lines = append(lines, "", i18n.T(lang, "legal.read_full", html.EscapeString(it.Doc.URL)))
 	}
 	if len(lines) == 0 {
 		return []string{head}
@@ -315,7 +317,7 @@ func legalInline(lang string, docs []model.LegalItem) (string, bool) {
 			part += "\n" + legalTelegramHTML(it.Doc.Text)
 		}
 		if it.Doc.URL != "" {
-			part += "\n" + i18n.T(lang, "legal.read_full", html_(it.Doc.URL))
+			part += "\n" + i18n.T(lang, "legal.read_full", html.EscapeString(it.Doc.URL))
 		}
 		parts = append(parts, part)
 	}
@@ -379,7 +381,7 @@ func (a *App) legalPayFooter(lang string) string {
 	for _, it := range docs {
 		title := legalDocTitle(lang, it.Kind)
 		if it.Doc.URL != "" {
-			names = append(names, "<a href=\""+html_(it.Doc.URL)+"\">"+title+"</a>")
+			names = append(names, "<a href=\""+html.EscapeString(it.Doc.URL)+"\">"+title+"</a>")
 			continue
 		}
 		names = append(names, title)
@@ -417,6 +419,9 @@ func (a *App) onTerms(ctx context.Context, chatID int64, val, firstName, usernam
 	switch {
 	case val == "accept":
 		fromStart := a.getUI(chatID).pendingLegalHome
+		if a.store != nil && a.inPreview(chatID) {
+			_ = a.store.UpsertUser(ctx, chatID)
+		}
 		if a.store != nil {
 			if err := a.store.SetTermsAccepted(ctx, chatID, time.Now().UTC().Format(time.RFC3339)); err != nil {
 				// Не записалось — дальше пускать нельзя: гейт всё равно
@@ -431,12 +436,12 @@ func (a *App) onTerms(ctx context.Context, chatID int64, val, firstName, usernam
 		}
 		// Пришедшего по ссылке на тариф условия перехватили на его экране —
 		// после согласия возвращаем туда же, а не на витрину «Базового», где
-		// скрытого тарифа нет. Доступность перепроверит openPlanLink.
+		// скрытого тарифа нет. Доступность перепроверит resumePlanOffer.
 		ui := a.getUI(chatID)
 		ui.pendingLegalHome = false
-		if code := ui.pendingPlanOffer; code != "" {
-			ui.pendingPlanOffer = ""
-			a.openPlanLink(ctx, chatID, code)
+		if m := ui.pendingPlanOffer; m != nil {
+			ui.pendingPlanOffer = nil
+			a.resumePlanOffer(ctx, chatID, m)
 			return
 		}
 		// Согласие на входе (а не перед покупкой) ведёт в меню: человек ничего
@@ -448,7 +453,7 @@ func (a *App) onTerms(ctx context.Context, chatID int64, val, firstName, usernam
 		a.showPlans(ctx, chatID)
 	case val == "decline":
 		ui := a.getUI(chatID)
-		ui.pendingPlanOffer = ""
+		ui.pendingPlanOffer = nil
 		// Вход закрыт согласием — отказ не должен возвращать в меню ни с
 		// экрана входа, ни с экрана покупки: оба ведут в одно и то же место.
 		if ui.pendingLegalHome || a.legalStartRequired(ctx, chatID) {
@@ -487,7 +492,7 @@ func (a *App) legalNames(lang string) string {
 // чего возвращаем разрешённые теги — так ни скрипт, ни обработчик события из
 // текста документа в страницу не попадут.
 func sanitizeLegalHTML(s string) string {
-	out := html_(s)
+	out := html.EscapeString(s)
 	out = legalTagRe.ReplaceAllString(out, "<$1$2>")
 	out = legalLinkRe.ReplaceAllString(out, `<a href="$1" target="_blank" rel="noopener noreferrer">`)
 	out = legalLinkEndRe.ReplaceAllString(out, "</a>")

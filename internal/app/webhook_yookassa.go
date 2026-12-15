@@ -3,12 +3,10 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 
 	"remnabot/internal/model"
-	"remnabot/internal/storage"
 )
 
 type ykNotification struct {
@@ -65,9 +63,7 @@ func (a *App) HandleYooKassaWebhook(ctx context.Context, body []byte) (bool, err
 			return true, nil
 		}
 		if a.store != nil {
-			if p, _ := a.store.PendingByExtID(ctx, n.Object.ID); p != nil {
-				_ = a.store.ResolvePending(ctx, p.ID)
-			}
+			a.resolveExt(ctx, a.store, n.Object.ID)
 		}
 		a.payLog(ctx, model.PayMethodYooKassa, n.Object.ID, hintTG, "canceled", "платёж отменён (причина: %s)", reason)
 		return true, nil
@@ -121,52 +117,19 @@ func (a *App) HandleYooKassaWebhook(ctx context.Context, body []byte) (bool, err
 		a.log.Warn("yookassa webhook: payment not confirmed by API", "id", n.Object.ID, "status", pay.Status, "paid", pay.Paid)
 		return true, nil
 	}
-	if a.store != nil {
-		if p, _ := a.store.PendingByExtID(ctx, n.Object.ID); p != nil && p.Purpose == "topup" {
-			amount := pay.Amount.Value + " " + pay.Amount.Currency
-			if err := a.finalizeTopUpAt(ctx, p.TelegramID, p.Kopecks, model.PayMethodYooKassa, amount, n.Object.ID, pay.Captured()); err != nil {
-				return false, fmt.Errorf("topup yookassa %s: %w", n.Object.ID, err)
-			}
-			_ = a.store.ResolvePending(ctx, p.ID)
-			return true, nil
-		}
-	}
-	chatID, _ := strconv.ParseInt(pay.Metadata["telegram_id"], 10, 64)
-	months, _ := strconv.Atoi(pay.Metadata["months"])
-	// Метаданные могли не дойти (платёж создан не ботом, потеря на стороне
-	// платёжки) — срок и получатель лежат ещё и в строке счёта.
-	if (chatID == 0 || months == 0) && a.store != nil {
-		if p, _ := a.store.PendingByExtID(ctx, n.Object.ID); p != nil {
-			if chatID == 0 {
-				chatID = p.TelegramID
-			}
-			if months == 0 {
-				months = p.Months
-			}
-		}
-	}
-	if chatID != 0 && months == 0 {
-		// Деньги приняты, а срок неизвестен: молча пропускать нельзя, но и
-		// повторять доставку незачем — разбирается человек.
-		a.noPeriodForPayment(ctx, model.PayMethodYooKassa, n.Object.ID, chatID)
-		return true, nil
-	}
-	if chatID == 0 || months == 0 {
+	res, err := a.settleYooKassa(ctx, pay, n.Object.ID)
+	switch res {
+	case ykTopUpFailed:
+		return false, fmt.Errorf("topup yookassa %s: %w", n.Object.ID, err)
+	case ykFailed:
+		return false, fmt.Errorf("finalize yookassa %s: %w", n.Object.ID, err)
+	case ykNoMeta:
 		a.payLog(ctx, model.PayMethodYooKassa, n.Object.ID, hintTG, "error", "в metadata платежа нет telegram_id/months — получатель неизвестен")
 		a.log.Error("yookassa webhook: missing metadata", "id", n.Object.ID)
-		return true, nil
+	case ykAlready:
+		a.log.Info("yookassa webhook: race lost (other delivery won)", "id", n.Object.ID)
+	case ykIssued:
+		a.log.Info("yookassa webhook: payment finalized", "id", n.Object.ID)
 	}
-	amount := pay.Amount.Value + " " + pay.Amount.Currency
-	link, expireAt, err := a.finalizePurchaseAt(ctx, chatID, months, model.PayMethodYooKassa, amount, n.Object.ID, a.pendingSnapshot(ctx, n.Object.ID), pay.Captured())
-	if err != nil {
-		if errors.Is(err, storage.ErrDuplicateExtID) {
-			a.log.Info("yookassa webhook: race lost (other delivery won)", "id", n.Object.ID)
-			return true, nil
-		}
-		return false, fmt.Errorf("finalize yookassa %s: %w", n.Object.ID, err)
-	}
-	a.saveAutoPayFromPayment(ctx, chatID, months, pay, a.pendingSnapshot(ctx, n.Object.ID))
-	a.sendSubActive(ctx, chatID, link, expireAt)
-	a.log.Info("yookassa webhook: payment finalized", "id", n.Object.ID, "chat_id", chatID, "months", months)
 	return true, nil
 }

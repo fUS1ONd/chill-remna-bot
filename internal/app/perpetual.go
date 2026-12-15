@@ -28,13 +28,18 @@ func perpetualExpiry(expireAt string) bool {
 // панель не ответила ни разу — срок из базы бота.
 func (a *App) subPerpetual(ctx context.Context, tgID int64) bool {
 	if has, exp, known := a.subCached(ctx, tgID); known {
-		return has && perpetualExpiry(exp)
+		return has && a.legacyPerpetual(ctx, tgID, exp)
 	}
 	if a.store == nil {
 		return false
 	}
 	u, _ := a.store.GetUser(ctx, tgID)
-	return u != nil && perpetualExpiry(u.SubExpireAt)
+	return u != nil && perpetualExpiry(u.SubExpireAt) && !u.Snapshot.IsTraffic()
+}
+
+// У трафик-тарифа в панели тоже 2099 год, но пакеты остаются платными.
+func (a *App) legacyPerpetual(ctx context.Context, id int64, expiry string) bool {
+	return perpetualExpiry(expiry) && !a.userSnapshot(ctx, id).IsTraffic()
 }
 
 // perpetualHome закрывает бессрочному экраны покупки, продления, триала,

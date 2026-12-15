@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
-	"errors"
 	"html"
 	"net/http"
 	"net/url"
@@ -66,6 +65,11 @@ func writeRelayForm(w http.ResponseWriter, action string, fields [][2]string, ti
 
 // writeNotice — простая страница с текстом (итог авторизации, «счёт не найден»).
 func writeNotice(w http.ResponseWriter, code int, text string) {
+	writeNoticeTitled(w, code, "ЮMoney", text)
+}
+
+// writeNoticeTitled — то же со своим заголовком вкладки.
+func writeNoticeTitled(w http.ResponseWriter, code int, title, text string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -73,7 +77,7 @@ func writeNotice(w http.ResponseWriter, code int, text string) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 	w.WriteHeader(code)
-	_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>ЮMoney</title><style>body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center;background:#f6f7f9;color:#1c1c1e}main{max-width:520px;padding:24px;text-align:center;line-height:1.5}</style></head><body><main>" +
+	_, _ = w.Write([]byte("<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"robots\" content=\"noindex\"><title>" + html.EscapeString(title) + "</title><style>body{font-family:system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center;background:#f6f7f9;color:#1c1c1e}main{max-width:520px;padding:24px;text-align:center;line-height:1.5}</style></head><body><main>" +
 		html.EscapeString(text) + "</main></body></html>"))
 }
 
@@ -88,25 +92,9 @@ func (s *Server) handleYooMoney(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	handled, err := s.handlers.HandleYooMoneyWebhook(ctx, r.PostForm)
-	if errors.Is(err, ErrUnauthorized) {
-		s.log.Warn("yoomoney webhook", "err", err)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+	if s.webhookDone(w, "yoomoney", handled, err) {
+		w.WriteHeader(http.StatusOK)
 	}
-	if errors.Is(err, ErrRetryLater) {
-		s.log.Warn("yoomoney webhook: retry later", "err", err)
-		http.Error(w, "retry later", http.StatusInternalServerError)
-		return
-	}
-	if err != nil {
-		s.log.Error("yoomoney webhook", "err", err)
-		http.Error(w, "internal", http.StatusInternalServerError)
-		return
-	}
-	if !handled {
-		s.log.Info("yoomoney webhook ignored")
-	}
-	w.WriteHeader(http.StatusOK)
 }
 
 // handleYooMoneyPay — страница оплаты счёта: форма quickpay с суммой и меткой

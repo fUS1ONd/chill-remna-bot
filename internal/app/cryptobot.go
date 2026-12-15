@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -64,10 +65,10 @@ func cbFiat(cur string) (string, bool) {
 
 // cbExpired — счёт протух: ждать нечего, кнопку повторной проверки не
 // показываем и гасим счёт, чтобы сверка его больше не опрашивала.
-func (a *App) cbExpired(ctx context.Context, chatID int64, extID string, pendingID int64) {
+func (a *App) cbExpired(ctx context.Context, chatID int64, extID string, inv *model.PendingInvoice, traffic bool) {
 	a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "expired", "счёт истёк — ожидание оплаты прекращено")
-	if a.store != nil && pendingID != 0 {
-		_ = a.store.ResolvePending(ctx, pendingID)
+	if a.store != nil {
+		resolveAny(ctx, a.store, inv, traffic)
 	}
 	lang := a.lang(chatID)
 	a.sendKB(ctx, chatID, i18n.T(lang, "cb.expired"), [][]models.InlineKeyboardButton{
@@ -119,12 +120,17 @@ func (a *App) startCryptoBot(ctx context.Context, chatID int64) {
 	if a.store != nil {
 		_ = a.store.UpsertUser(ctx, chatID)
 	}
-	payURL, invoiceID, err := a.cbCreateInvoiceSnap(ctx, chatID, months, price, false, a.saleSnapshot(s))
+	snap := a.saleSnapshot(s)
+	prompt := i18n.T(lang, "cb.pay_prompt", months, price+curSuffix(curSymbol(a.hlCurrency())))
+	if s.traffic() {
+		prompt = i18n.T(lang, "pay.prompt_traffic", trafficInvoiceDesc(lang, snap), price+curSuffix(curSymbol(a.hlCurrency())))
+	}
+	payURL, invoiceID, err := a.cbCreateInvoiceSnap(ctx, chatID, months, price, false, snap)
 	if err != nil {
 		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "CryptoBot", err))
 		return
 	}
-	a.sendKB(ctx, chatID, withPayNote(lang, model.PayMethodCryptoBot, i18n.T(lang, "cb.pay_prompt", months, price+curSuffix(curSymbol(a.hlCurrency())))), [][]models.InlineKeyboardButton{
+	a.sendKB(ctx, chatID, withPayNote(lang, model.PayMethodCryptoBot, prompt), [][]models.InlineKeyboardButton{
 		{{Text: i18n.T(lang, "cb.btn_pay"), URL: payURL}},
 		{btn(i18n.T(lang, "cb.btn_check"), "cbc:"+strconv.FormatInt(invoiceID, 10)+":"+strconv.Itoa(months))},
 		{btn(i18n.T(lang, "btn.home"), "menu:home")},
@@ -150,52 +156,26 @@ func (a *App) onCBCheck(ctx context.Context, chatID int64, val string) {
 		}
 	}
 
+	var pending *model.PendingInvoice
+	var pendingTraffic bool
 	if a.store != nil {
-		if p, _ := a.store.PendingByExtID(ctx, extID); p != nil && p.Purpose == "topup" {
-			inv, err := client.GetInvoice(ctx, invoiceID)
-			if err != nil {
-				a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "CryptoBot", err))
-				return
-			}
-			a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "manual_check", "topup status=%s", inv.Status)
-			if inv.Status == "expired" {
-				a.cbExpired(ctx, chatID, extID, p.ID)
-				return
-			}
-			if inv.Status != "paid" {
-				a.sendKB(ctx, chatID, i18n.T(lang, "cb.pending"), [][]models.InlineKeyboardButton{
-					{btn(i18n.T(lang, "cb.btn_check"), "cbc:"+idStr+":"+mosStr)},
-					{btn(i18n.T(lang, "btn.home"), "menu:home")},
-				})
-				return
-			}
-			// Гасим счёт только при успехе — см. finalizeTopUp.
-			if err := a.finalizeTopUp(ctx, p.TelegramID, p.Kopecks, model.PayMethodCryptoBot,
-				cbAmount(inv.Asset, inv.Amount, inv.PaidAsset, inv.PaidAmount, inv.Fiat), extID); err != nil {
-				a.log.Error("cryptobot topup finalize", "err", err, "ext_id", extID)
-				return
-			}
-			_ = a.store.ResolvePending(ctx, p.ID)
-			return
-		}
+		pending, pendingTraffic = a.invoiceAny(ctx, a.store, extID)
 	}
 	inv, err := client.GetInvoice(ctx, invoiceID)
 	if err != nil {
 		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "CryptoBot", err))
 		return
 	}
-	a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "manual_check", "status=%s", inv.Status)
+	if pending != nil && pending.Purpose == "topup" {
+		a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "manual_check", "topup status=%s", inv.Status)
+	} else {
+		a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "manual_check", "status=%s", inv.Status)
+	}
 	if inv.Status == "expired" {
 		// Счёт CryptoBot живёт 30 минут, а кнопка «Проверить оплату» — вечно.
 		// «Оплата ещё не поступила, попробуйте через минуту» на мёртвом счёте —
 		// это предложение ждать того, чего не будет.
-		var pendingID int64
-		if a.store != nil {
-			if p, _ := a.store.PendingByExtID(ctx, extID); p != nil {
-				pendingID = p.ID
-			}
-		}
-		a.cbExpired(ctx, chatID, extID, pendingID)
+		a.cbExpired(ctx, chatID, extID, pending, pendingTraffic)
 		return
 	}
 	if inv.Status != "paid" {
@@ -205,35 +185,114 @@ func (a *App) onCBCheck(ctx context.Context, chatID int64, val string) {
 		})
 		return
 	}
-	payChat, months, perr := parseCryptoBotPayload(inv.Payload)
-	if perr != nil {
-		a.log.Error("cryptobot check: bad invoice payload", "invoice", invoiceID, "err", perr)
-		return
-	}
 	rawAmount := cbAmount(inv.Asset, inv.Amount, inv.PaidAsset, inv.PaidAmount, inv.Fiat)
-	if months <= 0 {
-		// «tg:0» — это оплаченное пополнение, у которого не осталось строки
-		// счёта. Ветка вебхука зовёт админа, и ручная кнопка обязана вести
-		// себя так же: иначе она продлит подписку на ноль месяцев и закроет
-		// ext_id, после чего деньги не зачислить уже никак.
-		a.payLog(ctx, model.PayMethodCryptoBot, extID, payChat, "error", "оплаченное пополнение без pending-записи (сумма %s) — зачислите вручную", rawAmount)
-		alang := a.lang(a.cfg.AdminID)
-		a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "cb.admin_lost_topup", extID, rawAmount, a.userLabelByID(ctx, payChat)))
+	res, err := a.settleCryptoBot(ctx, extID, inv.Payload, rawAmount)
+	switch res {
+	case cbTopUpFailed:
+		a.log.Error("cryptobot topup finalize", "err", err, "ext_id", extID)
+	case cbBadPayload:
+		a.log.Error("cryptobot check: bad invoice payload", "invoice", invoiceID, "err", err)
+	case cbLostTopUp:
 		a.sendHome(ctx, chatID, i18n.T(lang, "pay.no_period"))
-		return
-	}
-	pSnap := a.pendingSnapshot(ctx, extID)
-	amount := a.cryptoAmount(pSnap, months, rawAmount)
-	link, expireAt, err := a.finalizePurchase(ctx, payChat, months, model.PayMethodCryptoBot, amount, extID, pSnap)
-	if err != nil {
-		if errors.Is(err, storage.ErrDuplicateExtID) {
-			a.showMySubs(ctx, chatID)
-			return
-		}
+	case cbAlready:
+		a.showMySubs(ctx, chatID)
+	case cbFailed, cbOrphan, cbHeld:
 		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "CryptoBot", err))
-		return
 	}
-	a.sendSubActive(ctx, payChat, link, expireAt)
+}
+
+// cbSettled — чем закончился разбор оплаченного счёта CryptoBot.
+type cbSettled int
+
+const (
+	cbIssued      cbSettled = iota // подписка выдана и отправлена получателю
+	cbToppedUp                     // пополнение зачислено
+	cbTopUpFailed                  // пополнение не зачислено, счёт оставлен сверке
+	cbBadPayload                   // получатель неизвестен: ни payload, ни строки счёта
+	cbLostTopUp                    // пополнение без строки счёта, администратор извещён
+	cbAlready                      // уже выдано другой доставкой
+	cbHeld                         // счёт до восстановления базы, решает администратор
+	cbOrphan                       // получателя удалили, администратор извещён
+	cbFailed                       // выдача не удалась
+)
+
+// settleCryptoBot разбирает оплаченный счёт. Один разбор на вебхук и кнопку
+// «Проверить оплату»: кому, на какой срок и на каких условиях выдавать, оба
+// обязаны решать одинаково.
+func (a *App) settleCryptoBot(ctx context.Context, extID, payload, rawAmount string) (cbSettled, error) {
+	if inv := a.trafficInvoice(ctx, extID); inv != nil {
+		res, err := a.settleTraffic(ctx, inv, a.cryptoAmount(inv.Snapshot, 0, rawAmount))
+		switch res {
+		case trafficIssued:
+			return cbIssued, nil
+		case trafficAlready:
+			return cbAlready, nil
+		case trafficHeld:
+			return cbHeld, err
+		case trafficOrphan:
+			return cbOrphan, err
+		}
+		return cbFailed, err
+	}
+	var pending *model.PendingInvoice
+	if a.store != nil {
+		pending, _ = a.store.PendingByExtID(ctx, extID)
+	}
+	if pending != nil && pending.Purpose == "topup" {
+		// Счёт гасится только после зачисления — см. finalizeTopUp.
+		if err := a.finalizeTopUp(ctx, pending.TelegramID, pending.Kopecks, model.PayMethodCryptoBot, rawAmount, extID); err != nil {
+			return cbTopUpFailed, err
+		}
+		_ = a.store.ResolvePending(ctx, pending.ID)
+		return cbToppedUp, nil
+	}
+	chatID, months, perr := parseCryptoBotPayload(payload)
+	// Своя строка счёта доверенней payload: если она есть, получателя и срок
+	// берём из неё — в том числе когда payload не разобрался вовсе.
+	if pending != nil && pending.TelegramID != 0 {
+		switch {
+		case perr != nil:
+			a.payLog(ctx, model.PayMethodCryptoBot, extID, pending.TelegramID, "warning",
+				"payload счёта не разобран (%q) — получатель и срок взяты из pending-записи (%d:%d)",
+				payload, pending.TelegramID, pending.Months)
+		case pending.TelegramID != chatID || pending.Months != months:
+			a.payLog(ctx, model.PayMethodCryptoBot, extID, pending.TelegramID, "warning",
+				"payload вебхука (%d:%d) расходится с pending-записью (%d:%d) — верим записи",
+				chatID, months, pending.TelegramID, pending.Months)
+		}
+		chatID, months, perr = pending.TelegramID, pending.Months, nil
+	}
+	if perr != nil {
+		return cbBadPayload, perr
+	}
+	if months <= 0 {
+		// Payload вида «tg:0» — это пополнение, но pending-записи о нём уже нет
+		// (БД откатили или запись сняли). Молча гасить нельзя: деньги приняты.
+		// Выдавать подписку тоже: она продлилась бы на ноль месяцев и закрыла
+		// ext_id, после чего деньги не зачислить уже никак.
+		a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "error", "оплаченное пополнение без pending-записи (сумма %s) — зачислите вручную", rawAmount)
+		alang := a.lang(a.cfg.AdminID)
+		a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "cb.admin_lost_topup", extID, rawAmount, a.userLabelByID(ctx, chatID)))
+		return cbLostTopUp, nil
+	}
+	snap := pendingSnap(pending)
+	amount := a.cryptoAmount(snap, months, rawAmount)
+	link, expireAt, err := a.finalizePurchase(ctx, chatID, months, model.PayMethodCryptoBot, amount, extID, snap)
+	var held restoreHeld
+	switch {
+	case errors.As(err, &held):
+		// Раньше дубля: такая оплата тоже «уже обработана», но человеку
+		// положен свой текст, а не экран подписки.
+		return cbHeld, err
+	case errors.Is(err, storage.ErrDuplicateExtID):
+		return cbAlready, nil
+	case errors.Is(err, errOrphanPayment):
+		return cbOrphan, err
+	case err != nil:
+		return cbFailed, err
+	}
+	a.sendSubActive(ctx, chatID, link, expireAt)
+	return cbIssued, nil
 }
 
 func (a *App) showCryptoBotAdmin(ctx context.Context, chatID int64) {
@@ -254,7 +313,7 @@ func (a *App) showCryptoBotAdmin(ctx context.Context, chatID int64) {
 	a.sendPayKB(ctx, chatID, i18n.T(lang, "admin.cb_title", status, tok, asset), [][]models.InlineKeyboardButton{
 		{toggleBtn(lang, cfg.Enabled, "cb:toggle")},
 		{btn(i18n.T(lang, "admin.cb_btn_token"), "cb:token"), btn(i18n.T(lang, "admin.cb_btn_asset"), "cb:asset")},
-		{btn(i18n.T(lang, "btn.back"), "menu:pay"), btn(i18n.T(lang, "btn.home"), "menu:home")},
+		{btn(i18n.T(lang, "btn.back"), "menu:paymethods"), btn(i18n.T(lang, "btn.home"), "menu:home")},
 	})
 }
 
@@ -279,6 +338,10 @@ func (a *App) onCBAdmin(ctx context.Context, chatID int64, val string) {
 	}
 }
 
+func cbTrafficPayload(chatID int64) string {
+	return strconv.FormatInt(chatID, 10) + ":t"
+}
+
 // cbCreateInvoiceSnap creates a CryptoBot invoice + pending record and returns
 // the pay URL and invoice id. Shared by chat flow and Mini App. snap == nil означает
 // «Базовый по текущей сетке».
@@ -301,17 +364,31 @@ func (a *App) cbCreateInvoiceSnap(ctx context.Context, chatID int64, months int,
 			"валюта прайса %q не поддерживается CryptoBot — счёт не выставлен", a.pricing().Currency)
 		return "", 0, errors.New(i18n.T(a.lang(chatID), "cb.cur_unsupported"))
 	}
-	inv, err := client.CreateInvoice(ctx, price, fiat, cfg.Asset, "", chatID, months)
+	what := fmt.Sprintf("purchase months=%d", months)
+	var inv *cryptobot.Invoice
+	var err error
+	if snap.IsTraffic() {
+		what = trafficPurpose(snap) + " " + snap.Code
+		inv, err = client.CreateInvoicePayload(ctx, price, fiat, cfg.Asset, trafficInvoiceDesc(a.lang(chatID), snap), cbTrafficPayload(chatID))
+	} else {
+		inv, err = client.CreateInvoice(ctx, price, fiat, cfg.Asset, planInvoiceDesc(a.lang(chatID), snap, months), chatID, months)
+	}
 	if err != nil {
-		a.payLog(ctx, model.PayMethodCryptoBot, "", chatID, "invoice_error", "purchase months=%d: %v", months, err)
+		a.payLog(ctx, model.PayMethodCryptoBot, "", chatID, "invoice_error", "%s: %v", what, err)
 		return "", 0, err
 	}
-	a.payLog(ctx, model.PayMethodCryptoBot, "cb:"+strconv.FormatInt(inv.InvoiceID, 10), chatID, "invoice_created", "purchase months=%d price=%s %s assets=%s", months, price, fiat, cfg.Asset)
-	if snap == nil {
-		snap = a.planSnapshot(months)
-	}
-	if a.store != nil {
-		_ = a.store.AddPendingInvoice(ctx, &model.PendingInvoice{Method: model.PayMethodCryptoBot, ExtID: "cb:" + strconv.FormatInt(inv.InvoiceID, 10), TelegramID: chatID, Months: months, Snapshot: snap})
+	extID := "cb:" + strconv.FormatInt(inv.InvoiceID, 10)
+	a.payLog(ctx, model.PayMethodCryptoBot, extID, chatID, "invoice_created", "%s price=%s %s assets=%s", what, price, fiat, cfg.Asset)
+	switch {
+	case snap.IsTraffic():
+		if err := a.addTrafficInvoice(ctx, model.PayMethodCryptoBot, extID, chatID, 0, snap); err != nil {
+			return "", 0, err
+		}
+	case a.store != nil:
+		if snap == nil {
+			snap = a.planSnapshot(months)
+		}
+		_ = a.store.AddPendingInvoice(ctx, &model.PendingInvoice{Method: model.PayMethodCryptoBot, ExtID: extID, TelegramID: chatID, Months: months, Snapshot: snap})
 	}
 	payURL := inv.MiniAppInvoiceURL
 	if web && inv.WebAppInvoiceURL != "" {

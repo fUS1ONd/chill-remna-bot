@@ -40,50 +40,6 @@ func TestSubpageConfigsOrdersByViewPosition(t *testing.T) {
 	}
 }
 
-// Панель 3.4 в списке отдаёт config: null — сам конфиг приходит только
-// запросом по uuid. Без дозапроса мини-апп не видит ни одного приложения.
-func TestSubpageConfigsFetchesNullConfigByUUID(t *testing.T) {
-	c := subpageClient(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/subscription-page-configs":
-			_, _ = io.WriteString(w, `{"response":{"total":2,"configs":[
-				{"uuid":"a","name":"Default","viewPosition":1,"config":null},
-				{"uuid":"b","name":"Inline","viewPosition":2,"config":{"platforms":{"x":1}}}
-			]}}`)
-		case "/api/subscription-page-configs/a":
-			_, _ = io.WriteString(w, `{"response":{"uuid":"a","name":"Default","viewPosition":1,"config":{"platforms":{"ios":1}}}}`)
-		default:
-			t.Errorf("лишний запрос %q", r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	list, err := c.SubpageConfigs(context.Background())
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if len(list) != 2 || !strings.Contains(string(list[0].Config), `"ios"`) {
-		t.Fatalf("конфиг по uuid не подтянут: %+v", list)
-	}
-	if !strings.Contains(string(list[1].Config), `"x"`) {
-		t.Fatalf("конфиг из списка потерян: %s", list[1].Config)
-	}
-}
-
-// Дозапрос не удался — ошибка наверх: вызывающий поставит паузу и спросит
-// позже, а не закэширует «приложений нет».
-func TestSubpageConfigsByUUIDError(t *testing.T) {
-	c := subpageClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/subscription-page-configs" {
-			_, _ = io.WriteString(w, `{"response":{"total":1,"configs":[{"uuid":"a","name":"D","config":null}]}}`)
-			return
-		}
-		w.WriteHeader(http.StatusInternalServerError)
-	})
-	if _, err := c.SubpageConfigs(context.Background()); err == nil {
-		t.Fatal("ошибка дозапроса проглочена")
-	}
-}
-
 // Панель до 3.0.0 такого маршрута не знает — это не ошибка, а сигнал идти
 // старым путём, на саму страницу подписки.
 func TestSubpageConfigsMissingAPI(t *testing.T) {
@@ -124,5 +80,50 @@ func TestShortUUIDParsedFromPanelUser(t *testing.T) {
 	u := toPanelUser(&panelUser{Uuid: "u-1", ShortUuid: "sh0rt", Username: "tg_1"})
 	if u == nil || u.ShortUUID != "sh0rt" {
 		t.Fatalf("ShortUUID = %+v", u)
+	}
+}
+
+// Список панель отдаёт без содержимого: само оно приходит запросом по uuid.
+func TestSubpageConfigByUUID(t *testing.T) {
+	c := subpageClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/subscription-page-configs/a-1" {
+			t.Errorf("запрос = %s %q", r.Method, r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"response":{"uuid":"a-1","name":"Default","viewPosition":1,"tags":[],"config":{"platforms":{}}}}`)
+	})
+	cfg, err := c.SubpageConfigByUUID(context.Background(), "a-1")
+	if err != nil || cfg == nil {
+		t.Fatalf("cfg = %+v, err = %v", cfg, err)
+	}
+	if cfg.UUID != "a-1" || !cfg.HasBody() {
+		t.Fatalf("конфиг = %+v", cfg)
+	}
+}
+
+func TestSubpageConfigByUUIDRefusals(t *testing.T) {
+	status := http.StatusForbidden
+	c := subpageClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, `{"message":"Forbidden"}`)
+	})
+	if _, err := c.SubpageConfigByUUID(context.Background(), "a"); !ErrSubpageNoScope(err) {
+		t.Fatalf("403: err = %v, want «нет права»", err)
+	}
+	status = http.StatusNotFound
+	if cfg, err := c.SubpageConfigByUUID(context.Background(), "a"); cfg != nil || err != nil {
+		t.Fatalf("404: cfg = %+v, err = %v, want nil, nil", cfg, err)
+	}
+	status = http.StatusInternalServerError
+	if _, err := c.SubpageConfigByUUID(context.Background(), "a"); err == nil || ErrSubpageNoScope(err) {
+		t.Fatalf("500: err = %v", err)
+	}
+}
+
+func TestSubpageConfigHasBody(t *testing.T) {
+	for body, want := range map[string]bool{``: false, `null`: false, ` null `: false, `{}`: true, `{"platforms":{}}`: true} {
+		c := SubpageConfig{Config: []byte(body)}
+		if got := c.HasBody(); got != want {
+			t.Errorf("HasBody(%q) = %v, want %v", body, got, want)
+		}
 	}
 }

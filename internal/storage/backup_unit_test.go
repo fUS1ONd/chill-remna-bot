@@ -247,7 +247,7 @@ func migrateUpTo(t *testing.T, b *base, max int) {
 	}
 	for _, e := range entries {
 		v, _ := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
-		if v > max {
+		if v < 0 || v > max {
 			continue
 		}
 		stmt, _ := migrationsFS.ReadFile(dir + "/" + e.Name())

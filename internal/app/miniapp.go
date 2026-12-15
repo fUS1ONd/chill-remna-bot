@@ -2,15 +2,13 @@ package app
 
 import (
 	"context"
-	"errors"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
 	"remnabot/internal/i18n"
 	"remnabot/internal/model"
 	"remnabot/internal/remnawave"
-	"remnabot/internal/storage"
 	"remnabot/internal/web"
 )
 
@@ -57,15 +55,15 @@ func (a *App) MiniMenu(ctx context.Context, tgID int64, web_ bool) web.MiniMenuD
 		// другого.
 		ReferralOn:  a.referralCfg().Enabled && !a.userInvitesOn(),
 		UserInvites: a.canInviteFriends(ctx, tgID),
-		TopUpOn:     a.topUpEnabled(),
+		TopUpOn:     a.topUpOpen(web_),
 		SupportURL:  a.supportURL(),
 	}
 	if dto.HasSub {
 		dto.CanRenew = a.renewEligible(ctx, tgID)
+		dto.TrafficOwner = a.trafficOwner(ctx, tgID) != nil
 	}
-	// Аккаунту по почте триал не выдаётся (см. handleMiniTrial) — и не
-	// предлагается.
-	if web_ && tgID < 0 {
+	// Кому триал не выдаётся (см. handleMiniTrial), тому и не предлагается.
+	if dto.TrialAvailable && !a.CabinetTrialAllowed(ctx, tgID) {
 		dto.TrialAvailable = false
 	}
 	dto.OwnPlan, dto.RenewNote, dto.RenewGone = a.ownPlanView(ctx, tgID, a.lang(tgID))
@@ -105,12 +103,18 @@ func (a *App) MiniMenu(ctx context.Context, tgID int64, web_ bool) web.MiniMenuD
 		if c.Heleket.Enabled {
 			dto.PayMethods = append(dto.PayMethods, model.PayMethodHeleket)
 		}
-		if c.Tribute.Enabled {
+		// Tribute выдаёт подписку по Telegram покупателя: аккаунту сайта без
+		// Telegram кнопка вела бы в отказ.
+		if c.Tribute.Enabled && !(web_ && tgID <= 0) {
 			dto.PayMethods = append(dto.PayMethods, model.PayMethodTribute)
 		}
 		if c.P2P.Enabled {
 			dto.PayMethods = append(dto.PayMethods, model.PayMethodP2P)
 		}
+		// Способы, снятые с этого места в «Доступности».
+		dto.PayMethods = slices.DeleteFunc(dto.PayMethods, func(m string) bool {
+			return !payAccessLocked(c, m, web_)
+		})
 	}
 	a.mu.Unlock()
 	// Названия и описания способов — те же, что в чате (правятся в «Тексты
@@ -128,9 +132,9 @@ func (a *App) MiniMenu(ctx context.Context, tgID int64, web_ bool) web.MiniMenuD
 // MiniSubscription mirrors showMySubs: link, expiry, status, and the read-only
 // devices count (only the connected number is sent when no per-user limit).
 func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
-	a.mu.Lock()
-	panel := a.panel
-	a.mu.Unlock()
+	// Как в чате: один поиск человека в панели на весь экран.
+	ctx = remnawave.WithLookupMemo(ctx)
+	panel := a.panelClient()
 	var dto web.MiniSubDTO
 	if panel == nil {
 		return dto
@@ -149,14 +153,19 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 	if !snap.NextReset.IsZero() {
 		dto.TrafficResetTS = snap.NextReset.Unix()
 	}
-	dto.Perpetual = perpetualExpiry(expireAt)
-	dto.ExpireAt = formatSubExpire(expireAt, a.lang(tgID))
+	dto.Perpetual = a.legacyPerpetual(ctx, tgID, expireAt)
+	dto.ExpireAt = formatExpire(expireAt, a.lang(tgID))
+	if dto.Perpetual {
+		dto.ExpireAt = formatSubExpire(expireAt, a.lang(tgID))
+	}
 	// Тариф — только у живой подписки, как в чате: у истёкшей, исчерпанной
 	// и заблокированной там отдельный экран без него.
 	if !strings.EqualFold(snap.Status, remnawave.StatusDisabled) && subDeadKey(snap.Status, expireAt) == "" {
 		dto.PlanTitle = a.clientPlanTitle(ctx, a.lang(tgID), tgID)
 	}
-	if t, err := time.Parse(time.RFC3339, expireAt); err == nil && !dto.Perpetual {
+	if dto.Perpetual || remnawave.IsEternal(expireAt) {
+		dto.Eternal = true
+	} else if t, err := time.Parse(time.RFC3339, expireAt); err == nil {
 		dto.ExpireTS = t.Unix()
 	}
 	if info, dok := panel.DevicesByTelegramID(ctx, tgID); dok {
@@ -217,7 +226,12 @@ func (a *App) MiniPlans(ctx context.Context, tgID int64) web.MiniPlansDTO {
 		plans = append(plans, *own)
 	}
 	for i := range plans {
-		if pd, ok := a.miniPlanDTO(ctx, tgID, &plans[i], pc); ok {
+		pd, ok := a.miniPlanDTO(ctx, tgID, &plans[i], pc)
+		switch {
+		case !ok:
+		case plans[i].IsTraffic():
+			dto.Traffic = append(dto.Traffic, pd)
+		default:
 			dto.Plans = append(dto.Plans, pd)
 		}
 	}
@@ -260,6 +274,9 @@ func (a *App) miniPlanCtx(ctx context.Context, tgID int64) miniPlanCtxT {
 // miniPlanDTO — один тариф витрины со сроками и условиями. false — продавать
 // у тарифа нечего.
 func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc miniPlanCtxT) (web.MiniPlanDTO, bool) {
+	if !p.KnownKind() || (p.IsTraffic() && !trafficPlanSells(p)) {
+		return web.MiniPlanDTO{}, false
+	}
 	lang := pc.lang
 	pd := web.MiniPlanDTO{
 		Code:        p.Code,
@@ -268,6 +285,7 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 		Icon:        p.Icon,
 		Strategy:    p.Strategy,
 		Own:         pc.own != "" && pc.own == p.Code,
+		Kind:        p.Kind,
 	}
 	if a.planAddSubOn(p) {
 		pd.AddSubName, pd.AddSubDesc = a.addSubTexts(lang, p)
@@ -283,12 +301,17 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 			}
 		}
 	}
+	if p.IsTraffic() {
+		return a.miniTrafficTerms(ctx, tgID, p, pc, pd), true
+	}
 	// Аккаунту кабинета без Telegram Tribute не выдаст подписку: её
 	// получатель — telegram_user_id покупателя.
 	if tgID > 0 {
 		url, terms := a.tributeOffer(lang, p, p.Code)
 		pd.Tribute = url != ""
-		pd.TributeTerms = terms
+		if len(terms) > 0 {
+			pd.TributeHint = stripHTMLTags(i18n.T(lang, "trb.pay_terms", strings.Join(terms, ", ")))
+		}
 	}
 	cur := planCurrencyOr(p, pc.fallbackCur)
 	// Лучшая цена за месяц — подсветка «выгодного» (раньше фронт жёстко
@@ -296,6 +319,7 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 	bestIdx, bestRate := -1, int64(0)
 	// Строку серверов админ может убрать в «Текстах бота» — тогда её нет и здесь.
 	showServers := i18n.T(lang, "buy.servers", "1") != ""
+	showTerm := i18n.T(lang, "buy.traffic_terms", "1") != ""
 	for j := range p.Durations {
 		d := &p.Durations[j]
 		if d.Months <= 0 || d.Base == "" {
@@ -304,6 +328,7 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 		// squadGeo ходит в панель (кэш) и сам берёт a.mu.
 		g := a.squadGeo(ctx, p.IntSquadsFor(d))
 		dv := planDevShown(p, d, pc.hwid, pc.hwidOK)
+		gb := p.TrafficGBFor(d)
 		var countries []web.MiniCountryDTO
 		for _, c := range g.countries {
 			countries = append(countries, web.MiniCountryDTO{Flag: c.Flag, Code: c.Code, Name: c.label(pc.geoLang)})
@@ -312,7 +337,7 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 			Months:       d.Months,
 			Price:        d.Base,
 			Currency:     cur,
-			TrafficGB:    p.TrafficGBFor(d),
+			TrafficGB:    gb,
 			Devices:      dv.n,
 			DevicesUnlim: dv.unlim,
 			Countries:    countries,
@@ -321,8 +346,15 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 			// применит финализация (см. plans_switch.go).
 			SwitchDays: switchCredit(pc.oldSnap, pc.oldExpire, a.planSnapshotOf(p, d, d.Months)),
 		})
+		last := &pd.Durations[len(pd.Durations)-1]
 		if showServers {
-			pd.Durations[len(pd.Durations)-1].Servers = g.hosts
+			last.Servers = g.hosts
+		}
+		if gb > 0 {
+			last.TrafficText = trafficValue(lang, p.Strategy, gb)
+			if n, _ := model.TrafficPeriods(p.Strategy, d.Months); showTerm && n > 1 && p.Strategy != "NO_RESET" {
+				last.TrafficTerm = termTotal(lang, p.Strategy, d.Months, gb)
+			}
 		}
 		if k, ok := rubToKopecks(d.Base); ok && k > 0 {
 			rate := k / int64(d.Months)
@@ -365,11 +397,11 @@ func (a *App) MiniTrial(ctx context.Context, tgID int64) web.MiniActionDTO {
 // продажу. nil — продавать нечего: неизвестный код, срок снят с продажи,
 // тариф выключен или закрыт этому покупателю. Правила зеркалят чат: витрина
 // такого не предлагает, значит и счёт по прямому запросу не создаётся.
-func (a *App) miniSale(ctx context.Context, tgID int64, code string, months int) *sale {
+func (a *App) miniSale(ctx context.Context, tgID int64, code string, months int, pack string) *sale {
 	if code == "" || code == model.PlanCodeBase {
 		// Пустой код — старый фронт из кэша: он знает только «Базовый».
 		// Тот же признак, что у витрины: срок без базовой цены снят с продажи.
-		if !a.periodOnSale(months) {
+		if pack != "" || !a.periodOnSale(months) {
 			return nil
 		}
 		// Гейт здесь — baseSaleAllowed: «Базовый» в режиме «по ссылке»
@@ -380,7 +412,13 @@ func (a *App) miniSale(ctx context.Context, tgID int64, code string, months int)
 		return baseSale(months)
 	}
 	p, err := a.planByCode(ctx, code)
-	if err != nil || p == nil || !p.Enabled {
+	if err != nil || p == nil {
+		return nil
+	}
+	if p.IsTraffic() {
+		return a.miniTrafficSale(ctx, tgID, p, months, pack)
+	}
+	if !p.Enabled || pack != "" || !p.KnownKind() {
 		return nil
 	}
 	// «По ссылке» продаётся только тому, кто открыл ссылку тарифа (в чате или
@@ -420,7 +458,7 @@ func (a *App) MiniLegalRequired(ctx context.Context, tgID int64) bool {
 // MiniCheckout buys/renews a plan duration. Only the "balance" method
 // completes in-app (reuses finalizePurchase, the same provisioning core as
 // the chat flow); other methods return a payment URL or Redirect=true.
-func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months int, method string, shownPrice string, web_, p2pInApp bool) web.MiniActionDTO {
+func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months int, pack, method string, shownPrice string, web_, p2pInApp bool) web.MiniActionDTO {
 	if r, no := a.miniPerpetualRefused(ctx, tgID); no {
 		return r
 	}
@@ -431,7 +469,7 @@ func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months 
 	// Вторая точка гейта доступности: создание счёта. Без неё авторизованный
 	// пользователь покупал бы тариф, недоступный ему по режиму, прямым
 	// запросом мимо витрины.
-	s := a.miniSale(ctx, tgID, plan, months)
+	s := a.miniSale(ctx, tgID, plan, months, pack)
 	if s == nil {
 		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.plan_unavailable"))}
 	}
@@ -439,6 +477,12 @@ func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months 
 	// miniPayURLCore, и проверка только там оставляла их без согласия.
 	if a.legalRequired(ctx, tgID) {
 		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.legal_first"))}
+	}
+	// Способ, снятый с этого места в «Доступности»: страница могла открыться
+	// до снятия галочки. Новый счёт не выставляется.
+	if method != model.PayMethodBalance && !a.payShown(method, web_) {
+		a.payLog(ctx, method, "", tgID, "checkout_error", "источник=%s: способ скрыт в «Доступности»", miniSource(web_))
+		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.pay_method"))}
 	}
 	// Сверка показанной цены с сегодняшней — до всех способов. Список тарифов
 	// фронт кэширует до перезагрузки страницы, поэтому здесь окно расхождения
@@ -467,66 +511,34 @@ func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months 
 		return web.MiniActionDTO{OK: true, PayURL: payURL, Invoice: invoice}
 	}
 
-	priceStr := a.saleBase(s)
-	kopecks, ok := rubToKopecks(priceStr)
-	// Баланс живёт в рублях: тариф в другой валюте с баланса не продаётся —
-	// иначе «5 $» молча списались бы как «5 ₽».
-	if priceStr == "" || !ok || kopecks <= 0 || !a.saleGridCurrency(s) {
-		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.plan_unavailable"))}
-	}
+	// Намерения покупки здесь нет (счёт из мини-аппа намеренно не перебивает
+	// выбор в чате), поэтому сделки различает конец срока ДО покупки.
 	if a.store == nil {
 		return web.MiniActionDTO{Error: "хранилище недоступно"}
 	}
-	// Запросы веб-сервера конкурентны, в отличие от чата, где апдейты идут по
-	// очереди. Ключ сделки ниже строится из конца срока, ПРОЧИТАННОГО ДО
-	// списания, — а он сдвигается каждой выдачей: второй запрос, успевший
-	// прочитать его после первой выдачи, получал другой ключ и списывал
-	// деньги во второй раз. Замок закрывает окно, а отметка ниже — двойной
-	// тап с паузой, когда ключ уже заведомо разошёлся.
-	buyKey := strconv.FormatInt(tgID, 10) + "|" + s.planCode() + "|" + strconv.Itoa(months)
-	clk := &a.checkoutLk[extLockIndex(buyKey)]
-	clk.Lock()
-	defer clk.Unlock()
-	if a.boughtJustNow(buyKey) {
-		a.payLog(ctx, "balance", "", tgID, "duplicate", "повторное нажатие: покупка только что выполнена")
-		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "buy.just_bought"))}
-	}
-
-	// Ключ сделки против двойного нажатия. Намерения покупки здесь нет (счёт
-	// из мини-аппа намеренно не перебивает выбор в чате), поэтому момент
-	// различается концом срока ДО покупки.
-	discr := "none"
-	if u, uerr := a.store.GetUser(ctx, tgID); uerr == nil && u != nil {
-		discr = "exp:" + u.SubExpireAt
-	}
-	extID := balanceExtID(tgID, s.planCode(), months, discr)
-	if extID != "" {
-		if done, derr := a.store.PaymentByExtID(ctx, extID); derr == nil && done {
-			a.payLog(ctx, "balance", extID, tgID, "duplicate", "повторный запрос: покупка уже выполнена")
-			return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.already_bought"))}
+	res := a.payBalance(ctx, tgID, s, true, a.miniBalanceDiscr(ctx, tgID, s))
+	lang := a.lang(tgID)
+	switch res.kind {
+	case balIssued:
+		out := web.MiniActionDTO{OK: true, Done: true, SubURL: res.link, ExpireAt: formatExpire(res.expireAt, lang)}
+		if s.Pack != nil {
+			out.Message = stripHTMLTags(i18n.T(lang, "mini.pack_done", s.Pack.GB))
 		}
+		return out
+	case balRefunded:
+		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.pack_refunded"))}
+	case balNoStore:
+		return web.MiniActionDTO{Error: "хранилище недоступно"}
+	case balJustBought:
+		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "buy.just_bought"))}
+	case balAlready:
+		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.already_bought"))}
+	case balNoFunds:
+		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.no_funds"))}
+	case balDeductFailed, balFailed:
+		return web.MiniActionDTO{Error: stripHTMLTags(a.clientErr(ctx, tgID, "мини-апп", res.err))}
 	}
-	// Снимок — до списания (как в чате): после DeductBalance любой отказ
-	// означает возврат денег, и лишних причин отказа быть не должно.
-	snap := a.saleSnapshot(s)
-	deducted, err := a.store.DeductBalance(ctx, tgID, kopecks)
-	if err != nil {
-		return web.MiniActionDTO{Error: stripHTMLTags(a.clientErr(ctx, tgID, "мини-апп", err))}
-	}
-	if !deducted {
-		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.no_funds"))}
-	}
-	link, expireAt, err := a.finalizePurchase(ctx, tgID, months, "balance", priceStr+curSuffix(curRUB), extID, snap)
-	if err != nil {
-		if errors.Is(err, storage.ErrDuplicateExtID) {
-			a.refundBalance(tgID, kopecks, nil)
-			return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(a.lang(tgID), "mini.already_bought"))}
-		}
-		a.refundBalance(tgID, kopecks, err)
-		return web.MiniActionDTO{Error: stripHTMLTags(a.clientErr(ctx, tgID, "мини-апп", err))}
-	}
-	a.markBought(buyKey)
-	return web.MiniActionDTO{OK: true, SubURL: link, ExpireAt: formatExpire(expireAt, a.lang(tgID))}
+	return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.plan_unavailable"))}
 }
 
 // buyCooldown — сколько после выдачи повтор той же покупки считается двойным

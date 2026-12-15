@@ -59,10 +59,14 @@ func parseRubInput(s string) (int64, bool) {
 }
 
 func kopecksToRub(k int64) string {
-	if k%100 == 0 {
-		return strconv.FormatInt(k/100, 10)
+	sign, n := "", uint64(k)
+	if k < 0 {
+		sign, n = "-", -n
 	}
-	return fmt.Sprintf("%d.%02d", k/100, k%100)
+	if n%100 == 0 {
+		return sign + strconv.FormatUint(n/100, 10)
+	}
+	return fmt.Sprintf("%s%d.%02d", sign, n/100, n%100)
 }
 
 func (a *App) userBalance(ctx context.Context, chatID int64) int64 {
@@ -101,7 +105,7 @@ func (a *App) showBalance(ctx context.Context, chatID int64) {
 	// Про вывод говорим прямо и всегда: баланс тратится только внутри бота.
 	caption += "\n" + i18n.T(lang, "balance.no_withdraw")
 	topRow := []models.InlineKeyboardButton{btn(i18n.T(lang, "btn.buy"), "menu:buy")}
-	if a.topUpEnabled() {
+	if a.topUpOpen(false) {
 		topRow = append([]models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_topup"), "menu:topup")}, topRow...)
 	}
 	a.sendPayKB(ctx, chatID, caption, [][]models.InlineKeyboardButton{
@@ -167,6 +171,9 @@ type forecastEntry struct {
 // по которому посчитано (nil — по сетке).
 func (a *App) forecastEntries(ctx context.Context, chatID int64) ([]forecastEntry, *model.Plan) {
 	var list []forecastEntry
+	if a.onTrafficPlan(ctx, chatID) {
+		return nil, nil
+	}
 	if code := a.userPlanCode(ctx, chatID); code != "" && code != model.PlanCodeBase {
 		if p, err := a.planByCode(ctx, code); err == nil && p != nil && p.Enabled && a.saleGridCurrency(&sale{Plan: p}) {
 			for i := range p.Durations {
@@ -224,6 +231,24 @@ func (a *App) topUpAmounts(ctx context.Context) ([]int64, int64) {
 			}
 			mode := model.NormalizeAvailability(p.Availability)
 			hidden := mode == model.PlanAvailList || mode == model.PlanAvailLink
+			if p.IsTraffic() {
+				t := trafficTerms(p)
+				if k, ok := rubToKopecks(t.Price); ok && k > 0 {
+					if k > maxK {
+						maxK = k
+					}
+					if !hidden && !seen[k] {
+						seen[k] = true
+						amts = append(amts, k)
+					}
+				}
+				for _, pk := range t.Packs {
+					if k, ok := rubToKopecks(pk.Price); ok && k > maxK {
+						maxK = k
+					}
+				}
+				continue
+			}
 			for j := range p.Durations {
 				d := &p.Durations[j]
 				if d.Months <= 0 {
@@ -258,7 +283,7 @@ func (a *App) showTopUp(ctx context.Context, chatID int64) {
 		return
 	}
 	lang := a.lang(chatID)
-	if !a.topUpEnabled() {
+	if !a.topUpOpen(false) {
 		a.showBalance(ctx, chatID)
 		return
 	}
@@ -285,7 +310,7 @@ func (a *App) onTopUp(ctx context.Context, chatID int64, val string) {
 	if a.perpetualHome(ctx, chatID) {
 		return
 	}
-	action, arg, _ := cut3(val)
+	action, arg, _ := strings.Cut(val, ":")
 	lang := a.lang(chatID)
 	if !a.topUpEnabled() {
 		// Кнопка могла остаться в старом сообщении: гейтим действие, а не вид.
@@ -361,14 +386,26 @@ var topUpMethodFull = map[string]string{
 }
 
 // topUpMethods — включённые способы пополнения в порядке показа. Один список
-// на чат, мини-апп и кабинет.
-func (a *App) topUpMethods() []string {
+// на чат, мини-апп и кабинет; web — сайт, иначе Telegram: способы, снятые с
+// места в «Доступности», отсеиваются.
+func (a *App) topUpMethods(web bool) []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	c := a.botCfg
 	if c == nil {
 		return nil
 	}
+	var out []string
+	for _, m := range a.topUpMethodsLocked(c) {
+		if payAccessLocked(c, topUpMethodFull[m], web) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// topUpMethodsLocked — включённые способы пополнения без учёта места.
+func (a *App) topUpMethodsLocked(c *model.BotConfig) []string {
 	var out []string
 	if c.P2P.Enabled {
 		out = append(out, model.PayMethodP2P)
@@ -391,8 +428,15 @@ func (a *App) topUpMethods() []string {
 	return out
 }
 
-func (a *App) topUpMethodOn(method string) bool {
-	for _, m := range a.topUpMethods() {
+// topUpOpen — пополнение есть в этом месте: включено и осталось хоть одним
+// способом. Решает только, показывать ли «Пополнить» и кошелёк в меню: сами
+// действия по-прежнему проверяют topUpEnabled и способ.
+func (a *App) topUpOpen(web bool) bool {
+	return a.topUpEnabled() && len(a.topUpMethods(web)) > 0
+}
+
+func (a *App) topUpMethodOn(method string, web bool) bool {
+	for _, m := range a.topUpMethods(web) {
 		if m == method {
 			return true
 		}
@@ -408,7 +452,7 @@ func (a *App) showTopUpMethods(ctx context.Context, chatID int64) {
 		return
 	}
 	var rows [][]models.InlineKeyboardButton
-	for _, m := range a.topUpMethods() {
+	for _, m := range a.topUpMethods(false) {
 		full := topUpMethodFull[m]
 		if m == model.PayMethodP2P {
 			rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "method.p2p_btn", methodName(lang, full)), "top:m:"+m)})
@@ -442,7 +486,7 @@ func (a *App) startTopUp(ctx context.Context, chatID int64, method string) {
 	}
 	// Кнопка способа могла пролежать в переписке: за это время способ могли
 	// выключить, а согласие с документами — сбросить.
-	if !a.topUpMethodOn(method) {
+	if !a.topUpMethodOn(method, false) {
 		a.sendHome(ctx, chatID, i18n.T(lang, "topup.unavailable"))
 		return
 	}
@@ -517,7 +561,7 @@ func (a *App) topUpCreate(ctx context.Context, chatID int64, k int64, method str
 	}
 	// Выключенный способ не принимает пополнений, даже если ключи остались:
 	// кнопка могла сохраниться в старом сообщении.
-	if !a.topUpMethodOn(method) {
+	if !a.topUpMethodOn(method, web) {
 		return "", "", errUserText(i18n.T(lang, "topup.unavailable"))
 	}
 	rub := kopecksToRub(k)
@@ -547,8 +591,8 @@ func (a *App) topUpCreate(ctx context.Context, chatID int64, k int64, method str
 			return "", "", errUserText(i18n.T(lang, "cb.not_configured"))
 		}
 		// Баланс ведётся в рублях, поэтому счёт на пополнение всегда в RUB.
-		// Описание задаём явно: по умолчанию клиент пишет «VPN subscription
-		// N mo», и при N=0 плательщик видел «подписка на 0 мес.».
+		// Описание задаём явно: по умолчанию клиент пишет «Subscription N mo»,
+		// и при N=0 плательщик видел бы «подписка на 0 мес.».
 		inv, e := client.CreateInvoice(ctx, rub, "RUB", a.cbConfig().Asset, i18n.T(lang, "topup.invoice_desc"), chatID, 0)
 		if e != nil {
 			a.payLog(ctx, model.PayMethodCryptoBot, "", chatID, "invoice_error", "topup kopecks=%d: %v", k, e)
@@ -614,7 +658,7 @@ func (a *App) finalizeTopUpAt(ctx context.Context, chatID int64, kopecks int64, 
 	// Пользователя удалили, а оплата пришла позже: не заводим его заново с
 	// деньгами, а зовём админа — так же, как это делает сверка счетов.
 	if u, err := a.store.GetUser(ctx, chatID); err == nil && u == nil {
-		a.payLog(ctx, method, extID, chatID, "orphan_paid", "пополнение на удалённого пользователя: %s", amount)
+		a.payLog(ctx, method, extID, chatID, stageOrphanPaid, "пополнение на удалённого пользователя: %s", amount)
 		alang := a.lang(a.cfg.AdminID)
 		a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "admin.orphan_payment",
 			escapeName(method), escapeName(extID), escapeName(amount), chatID))
@@ -757,75 +801,161 @@ func (a *App) payFromBalance(ctx context.Context, chatID int64) {
 	if s == nil {
 		return
 	}
+	// Момент выбора берётся из намерения покупки; ошибку чтения игнорируем —
+	// тогда ключа сделки не будет и поведение останется прежним.
+	res := a.payBalance(ctx, chatID, s, false, func() string {
+		if in, ierr := a.buyIntent(ctx, chatID); ierr == nil && in != nil {
+			return in.CreatedAt
+		}
+		return ""
+	})
+	switch res.kind {
+	case balCurrency:
+		// Отдельная ветка: раньше сюда попадало «Тарифы пока не настроены» —
+		// человеку, стоящему на карточке настроенного тарифа.
+		a.sendHome(ctx, chatID, i18n.T(lang, "buy.currency_mismatch",
+			curSymbol(a.saleCurrency(s)), curSymbol(a.pricing().Currency)))
+	case balNoPrice:
+		a.sendHome(ctx, chatID, i18n.T(lang, "buy.no_plans"))
+	case balNoStore:
+		a.sendHome(ctx, chatID, i18n.T(lang, "err.storage"))
+	case balAlready, balJustBought:
+		a.showMySubs(ctx, chatID)
+	case balDeductFailed:
+		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "списание с баланса", res.err))
+	case balNoFunds:
+		rows := [][]models.InlineKeyboardButton{}
+		if a.topUpOpen(false) {
+			rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_topup"), "menu:topup")})
+		}
+		rows = append(rows, homeRow(lang))
+		a.sendKB(ctx, chatID, i18n.T(lang, "balance.not_enough", kopecksToRub(res.kopecks), kopecksToRub(a.userBalance(ctx, chatID))), rows)
+	case balFailed:
+		a.sendHome(ctx, chatID, i18n.T(lang, "balance.pay_fail", a.clientErr(ctx, chatID, "оплата с баланса", res.err)))
+	case balRefunded:
+		a.showMySubs(ctx, chatID)
+	case balIssued:
+		if s.Pack != nil {
+			a.showPackDone(ctx, chatID, s.Pack.GB)
+			return
+		}
+		a.sendSubActive(ctx, chatID, res.link, res.expireAt)
+	}
+}
+
+// balancePaid — чем закончилась оплата с баланса.
+type balancePaid int
+
+const (
+	balIssued       balancePaid = iota // подписка выдана
+	balCurrency                        // тариф в другой валюте, с баланса не продаётся
+	balNoPrice                         // цены на этот срок нет
+	balNoStore                         // хранилище недоступно
+	balJustBought                      // повторное нажатие сразу после покупки
+	balAlready                         // эта сделка уже выполнена
+	balDeductFailed                    // списание не прошло, деньги не тронуты
+	balNoFunds                         // на балансе не хватает
+	balFailed                          // выдача не удалась, деньги возвращены
+	balRefunded                        // пакет некуда добавить: стоимость вернулась на баланс
+)
+
+type balanceResult struct {
+	kind           balancePaid
+	kopecks        int64
+	link, expireAt string
+	err            error
+}
+
+// payBalance — оплата с баланса, одна на чат, мини-апп и кабинет: проверки,
+// списание, выдача и возврат при отказе обязаны совпадать, где бы человек ни
+// нажал кнопку.
+//
+// discr отличает эту сделку от следующей такой же (см. balanceExtID) и
+// читается под замком. concurrent — запросы приходят параллельно (веб, в
+// отличие от чата, где апдейты идут по очереди): покупка идёт под замком и
+// оставляет отметку «только что куплено».
+func (a *App) payBalance(ctx context.Context, tgID int64, s *sale, concurrent bool, discr func() string) balanceResult {
 	months := s.Months
 	priceStr := a.saleBase(s)
 	kopecks, ok := rubToKopecks(priceStr)
 	// Баланс живёт в рублях: тариф в другой валюте с баланса не продаётся —
 	// иначе «5 $» молча списались бы как «5 ₽».
 	if !a.saleGridCurrency(s) {
-		// Отдельная ветка: раньше сюда попадало «Тарифы пока не настроены» —
-		// человеку, стоящему на карточке настроенного тарифа.
-		a.sendHome(ctx, chatID, i18n.T(lang, "buy.currency_mismatch",
-			curSymbol(a.saleCurrency(s)), curSymbol(a.pricing().Currency)))
-		return
+		return balanceResult{kind: balCurrency}
 	}
 	if priceStr == "" || !ok || kopecks <= 0 {
-		a.sendHome(ctx, chatID, i18n.T(lang, "buy.no_plans"))
-		return
+		return balanceResult{kind: balNoPrice}
 	}
-	// Ключ сделки — до списания: по нему отсекается двойное нажатие. Момент
-	// выбора берётся из намерения покупки; ошибку чтения игнорируем — тогда
-	// ключа не будет и поведение останется прежним.
-	discr := ""
-	if in, ierr := a.buyIntent(ctx, chatID); ierr == nil && in != nil {
-		discr = in.CreatedAt
+	if a.store == nil {
+		return balanceResult{kind: balNoStore}
 	}
-	extID := balanceExtID(chatID, s.planCode(), months, discr)
+	keyCode := s.planCode()
+	if s.Pack != nil {
+		keyCode += "/" + s.Pack.ID
+	}
+	buyKey := strconv.FormatInt(tgID, 10) + "|" + keyCode + "|" + strconv.Itoa(months)
+	if concurrent {
+		// Ключ сделки ниже строится из состояния, ПРОЧИТАННОГО ДО списания, а
+		// оно сдвигается каждой выдачей: второй запрос, успевший прочитать его
+		// после первой выдачи, получал другой ключ и списывал деньги во второй
+		// раз. Замок закрывает окно, а отметка — двойной тап с паузой, когда
+		// ключ уже заведомо разошёлся.
+		clk := &a.checkoutLk[extLockIndex(buyKey)]
+		clk.Lock()
+		defer clk.Unlock()
+		if a.boughtJustNow(buyKey) {
+			a.payLog(ctx, "balance", "", tgID, "duplicate", "повторное нажатие: покупка только что выполнена")
+			return balanceResult{kind: balJustBought}
+		}
+	}
+	// Ключ сделки — до списания: по нему отсекается двойное нажатие.
+	extID := balanceExtID(tgID, keyCode, months, discr())
 	if extID != "" {
 		if done, derr := a.store.PaymentByExtID(ctx, extID); derr == nil && done {
 			// Первое нажатие уже выдало подписку. Денег не трогаем вовсе —
 			// иначе списали бы и тут же вернули, оставив в журнале пугающий
 			// откат вместо честного «уже куплено».
-			a.payLog(ctx, "balance", extID, chatID, "duplicate", "повторное нажатие: покупка уже выполнена")
-			a.showMySubs(ctx, chatID)
-			return
+			a.payLog(ctx, "balance", extID, tgID, "duplicate", "повторное нажатие: покупка уже выполнена")
+			return balanceResult{kind: balAlready}
 		}
 	}
 	// Снимок — до списания: после DeductBalance отказ по любой причине означает
 	// возврат денег, и лишних причин отказа быть не должно.
 	snap := a.saleSnapshot(s)
-	deducted, err := a.store.DeductBalance(ctx, chatID, kopecks)
+	deducted, err := a.store.DeductBalance(ctx, tgID, kopecks)
 	if err != nil {
-		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "списание с баланса", err))
-		return
-	}
-	if deducted {
-		a.payLog(ctx, "balance", extID, chatID, "balance_deducted", "kopecks=%d plan=%s months=%d", kopecks, s.planCode(), months)
+		return balanceResult{kind: balDeductFailed, err: err}
 	}
 	if !deducted {
-		rows := [][]models.InlineKeyboardButton{}
-		if a.topUpEnabled() {
-			rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_topup"), "menu:topup")})
-		}
-		rows = append(rows, homeRow(lang))
-		a.sendKB(ctx, chatID, i18n.T(lang, "balance.not_enough", kopecksToRub(kopecks), kopecksToRub(a.userBalance(ctx, chatID))), rows)
-		return
+		return balanceResult{kind: balNoFunds, kopecks: kopecks}
 	}
-	link, expireAt, err := a.finalizePurchase(ctx, chatID, months, "balance", priceStr+curSuffix(curRUB), extID, snap)
+	a.payLog(ctx, "balance", extID, tgID, "balance_deducted", "kopecks=%d plan=%s months=%d", kopecks, s.planCode(), months)
+	var link, expireAt string
+	if s.traffic() {
+		var d dealDone
+		d, err = a.closeTrafficDeal(ctx, tgID, "balance", priceStr+curSuffix(curRUB), extID, snap, false)
+		link, expireAt = d.link, d.expireAt
+		if err == nil && d.refunded {
+			return balanceResult{kind: balRefunded}
+		}
+	} else {
+		link, expireAt, err = a.finalizePurchase(ctx, tgID, months, "balance", priceStr+curSuffix(curRUB), extID, snap)
+	}
 	if err != nil {
 		// Дубль поймало ядро выдачи (второе нажатие прошло проверку выше, пока
 		// первое ещё не записало платёж): деньги вернуть, но это не сбой —
 		// подписка выдана первым нажатием.
 		if errors.Is(err, storage.ErrDuplicateExtID) {
-			a.refundBalance(chatID, kopecks, nil)
-			a.showMySubs(ctx, chatID)
-			return
+			a.refundBalance(tgID, kopecks, nil)
+			return balanceResult{kind: balAlready}
 		}
-		a.refundBalance(chatID, kopecks, err)
-		a.sendHome(ctx, chatID, i18n.T(lang, "balance.pay_fail", a.clientErr(ctx, chatID, "оплата с баланса", err)))
-		return
+		a.refundBalance(tgID, kopecks, err)
+		return balanceResult{kind: balFailed, err: err}
 	}
-	a.sendSubActive(ctx, chatID, link, expireAt)
+	if concurrent {
+		a.markBought(buyKey)
+	}
+	return balanceResult{kind: balIssued, kopecks: kopecks, link: link, expireAt: expireAt}
 }
 
 // forecastShown — показывать ли в кошельке блок «На сколько хватит».

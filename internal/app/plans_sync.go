@@ -37,9 +37,7 @@ import (
 // старте после отката это повод сказать админу, что правки сетки, сделанные
 // старым образом, заменены значениями тарифа.
 func (a *App) syncPlansConfig(ctx context.Context) (bool, error) {
-	a.mu.Lock()
-	st := a.store
-	a.mu.Unlock()
+	st := a.storeRef()
 	if st == nil {
 		return false, nil
 	}
@@ -225,17 +223,9 @@ func (a *App) editPlanPricing(ctx context.Context, code string, apply func(*mode
 	}
 	a.plansMu.Lock()
 	defer a.plansMu.Unlock()
-	p, err := a.planByCode(ctx, code)
+	p, err := a.planOrBase(ctx, code)
 	if err != nil {
 		return err
-	}
-	if p == nil && code == model.PlanCodeBase {
-		// «Базового» может не оказаться только из-за сбоя стартовой синхронизации
-		// — собираем его из текущей сетки прямо здесь, а не отказываем админу на
-		// экране цен непонятным «тариф не найден».
-		a.mu.Lock()
-		p = basePlanFrom(a.botCfg, nil)
-		a.mu.Unlock()
 	}
 	if p == nil {
 		return errPlanGone
@@ -303,19 +293,13 @@ func (a *App) setPlanPrice(ctx context.Context, code string, months int, kind, v
 	if months <= 0 {
 		return nil
 	}
-	val = strings.TrimSpace(val)
-	if val == "-" {
-		val = ""
-	}
 	// Цена — число. Пробелы-разделители тысяч убираются сразу («9 900» →
 	// «9900»), а непарсимая строка не пускается в тариф: витрина её показала
 	// бы, но подсветка «выгодного», оплата с баланса и лимиты пополнения на
 	// такой цене молча ломаются.
-	val = normPriceStr(val)
-	if val != "" {
-		if k, ok := rubToKopecks(val); !ok || k <= 0 {
-			return errPlanPriceInvalid
-		}
+	val, err := parsePlanPrice(val)
+	if err != nil {
+		return err
 	}
 	return a.editPlanPricing(ctx, code, func(p *model.Plan) error {
 		d := durationFor(p, months, val != "")
@@ -363,23 +347,47 @@ func (a *App) setPlanStars(ctx context.Context, code string, months, stars int) 
 	})
 }
 
-// setPlanTraffic ставит лимит трафика длительности. 0 = безлимит — в модели
-// тарифа это снятое переопределение (у «Базового» трафик уровня тарифа ноль).
+// setPlanTraffic ставит лимит трафика длительности на период сброса; 0 —
+// безлимит и у существующего срока записывается явно: иначе трафик, заданный
+// тарифу позже, молча лёг бы на срок, которому админ поставил безлимит.
+// Пустой срок ради безлимита при безлимитном тарифе не заводится.
 func (a *App) setPlanTraffic(ctx context.Context, code string, months, gb int) error {
 	if months <= 0 {
 		return nil
 	}
+	gb = max(gb, 0)
 	return a.editPlanPricing(ctx, code, func(p *model.Plan) error {
-		d := durationFor(p, months, gb > 0)
+		d := durationFor(p, months, gb > 0 || p.TrafficGB > 0)
 		if d == nil {
 			return nil
 		}
-		if gb > 0 {
-			v := gb
-			d.TrafficGB = &v
-		} else {
+		v := gb
+		d.TrafficGB = &v
+		return nil
+	})
+}
+
+// inheritPlanTraffic снимает лимит трафика длительности: срок берёт трафик тарифа.
+func (a *App) inheritPlanTraffic(ctx context.Context, code string, months int) error {
+	if months <= 0 {
+		return nil
+	}
+	return a.editPlanPricing(ctx, code, func(p *model.Plan) error {
+		if d := durationFor(p, months, false); d != nil {
 			d.TrafficGB = nil
 		}
+		return nil
+	})
+}
+
+// setPlanTrafficGB ставит трафик тарифа на период сброса; его берут сроки без
+// своего лимита.
+func (a *App) setPlanTrafficGB(ctx context.Context, code string, gb int) error {
+	return a.editPlanPricing(ctx, code, func(p *model.Plan) error {
+		if p.IsTraffic() {
+			return errPlanKind
+		}
+		p.TrafficGB = gb
 		return nil
 	})
 }

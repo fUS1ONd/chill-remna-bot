@@ -72,7 +72,7 @@ func (a *App) showPlanPricing(ctx context.Context, chatID int64, code string) {
 	rows = append(rows,
 		[]models.InlineKeyboardButton{
 			btn(i18n.T(lang, "plans.btn_currency"), "pln:cur:"+p.Code),
-			btn(i18n.T(lang, "pricing.btn_strategy"), "pln:str:"+p.Code),
+			btn(i18n.T(lang, "plans.btn_traffic_reset"), "pln:str:"+p.Code),
 		},
 		[]models.InlineKeyboardButton{
 			btn(i18n.T(lang, "plans.btn_devlimit"), "pln:dvl:"+p.Code),
@@ -95,8 +95,25 @@ func (a *App) showPlanPricing(ctx context.Context, chatID int64, code string) {
 	if p.ExtSquad != "" {
 		squads += " + 1"
 	}
+	if p.IsTraffic() {
+		t := trafficTerms(p)
+		gb := i18n.T(lang, "admin.none")
+		if p.TrafficGB > 0 {
+			gb = strconv.Itoa(p.TrafficGB) + " GB"
+		}
+		a.sendPayKB(ctx, chatID, i18n.T(lang, "plans.tpr_title",
+			planTitleHTML(lang, p), html.EscapeString(priceShown(lang, t.Price, p.Currency)), starsShown(lang, t.Stars),
+			gb, devlim, squads, html.EscapeString(cur)),
+			[][]models.InlineKeyboardButton{
+				{btn(i18n.T(lang, "plans.btn_t_price"), "pln:tin:p:"+p.Code), btn(i18n.T(lang, "plans.btn_t_stars"), "pln:tin:s:"+p.Code)},
+				{btn(i18n.T(lang, "plans.btn_t_gb"), "pln:tin:g:"+p.Code), btn(i18n.T(lang, "plans.btn_devlimit"), "pln:dvl:"+p.Code)},
+				{btn(i18n.T(lang, "plans.btn_currency"), "pln:cur:"+p.Code), btn(i18n.T(lang, "plans.btn_plan_squads"), "pln:sqm:0:"+p.Code)},
+				navBack(lang, "pln:open:"+p.Code),
+			})
+		return
+	}
 	a.sendPayKB(ctx, chatID, i18n.T(lang, "plans.pr_title",
-		planTitleHTML(lang, p), html_(cur), p.Strategy, devlim, squads), rows)
+		planTitleHTML(lang, p), html.EscapeString(cur), html.EscapeString(planTrafficShown(lang, p)), devlim, squads), rows)
 }
 
 // showPlanMonth — экран одной длительности: цены по способам, трафик,
@@ -107,7 +124,7 @@ func (a *App) showPlanMonth(ctx context.Context, chatID int64, code string, mo i
 	if p == nil {
 		return
 	}
-	if !monthEditable(p, mo) {
+	if p.IsTraffic() || !monthEditable(p, mo) {
 		a.showPlanPricing(ctx, chatID, code)
 		return
 	}
@@ -119,20 +136,17 @@ func (a *App) showPlanMonth(ctx context.Context, chatID int64, code string, mo i
 			return "—"
 		}
 		// Валюту тоже вводит человек — экранируется вместе со значением.
-		return html_(v + curSuffix(curSymbol(p.Currency)))
+		return html.EscapeString(v + curSuffix(curSymbol(p.Currency)))
 	}
 	base, p2p, yk := "", "", ""
 	stars := 0
-	traffic := i18n.T(lang, "plans.inherit")
+	traffic := i18n.T(lang, "plans.inherit_val", trafficValue(lang, p.Strategy, p.TrafficGB))
 	devices := i18n.T(lang, "plans.inherit")
 	squads := i18n.T(lang, "plans.inherit")
 	if d != nil {
 		base, p2p, yk, stars = d.Base, d.P2P, d.YooKassa, d.Stars
 		if d.TrafficGB != nil {
-			traffic = strconv.Itoa(*d.TrafficGB) + " GB"
-			if *d.TrafficGB == 0 {
-				traffic = i18n.T(lang, "trial.unlimited")
-			}
+			traffic = trafficValue(lang, p.Strategy, *d.TrafficGB)
 		}
 		if d.DeviceLimit != nil && *d.DeviceLimit > 0 {
 			devices = strconv.Itoa(*d.DeviceLimit)
@@ -154,20 +168,99 @@ func (a *App) showPlanMonth(ctx context.Context, chatID int64, code string, mo i
 		starsStr = strconv.Itoa(stars) + " ⭐"
 	}
 
+	// Отдельные цены есть только у трёх способов, и показываем их, только
+	// если способ включён: иначе при включённых, скажем, Stars и ЮMoney экран
+	// предлагал ЮKassa и перевод — и выглядело, будто ЮMoney подписана как
+	// ЮKassa. Заданную цену выключенного способа не прячем: она вернётся вместе
+	// со способом, и админ должен её видеть, чтобы стереть.
 	moStr := strconv.Itoa(mo)
-	rows := [][]models.InlineKeyboardButton{
-		{btn(i18n.T(lang, "plans.btn_base_price"), "pln:in:b:"+moStr+":"+p.Code),
-			btn(i18n.T(lang, "plans.btn_stars_price"), "pln:in:s:"+moStr+":"+p.Code)},
-		{btn(i18n.T(lang, "plans.btn_p2p_price"), "pln:in:p:"+moStr+":"+p.Code),
-			btn(i18n.T(lang, "plans.btn_yk_price"), "pln:in:y:"+moStr+":"+p.Code)},
-		{btn(i18n.T(lang, "plans.btn_traffic"), "pln:in:t:"+moStr+":"+p.Code),
-			btn(i18n.T(lang, "plans.btn_devices"), "pln:in:d:"+moStr+":"+p.Code)},
-		{btn(i18n.T(lang, "plans.btn_month_squads"), "pln:sqm:"+moStr+":"+p.Code)},
-		navBack(lang, "pln:pr:"+p.Code),
+	in := func(kind string) string { return "pln:in:" + kind + ":" + moStr + ":" + p.Code }
+	type field struct {
+		label, value, kind string
+		on, set            bool
 	}
+	fields := []field{
+		{"plans.btn_stars_price", starsStr, "s", a.methodEnabled(model.PayMethodStars), stars > 0},
+		{"plans.btn_p2p_price", price(p2p), "p", a.methodEnabled(model.PayMethodP2P), strings.TrimSpace(p2p) != ""},
+		{"plans.btn_yk_price", price(yk), "y", a.methodEnabled(model.PayMethodYooKassa), strings.TrimSpace(yk) != ""},
+	}
+	var parts []string
+	var priceBtns []models.InlineKeyboardButton
+	for _, f := range fields {
+		if !f.on && !f.set {
+			continue
+		}
+		part := i18n.T(lang, f.label) + ": " + f.value
+		if !f.on {
+			part += i18n.T(lang, "plans.method_off")
+		}
+		parts = append(parts, part)
+		priceBtns = append(priceBtns, btn(i18n.T(lang, f.label), in(f.kind)))
+	}
+	var extra string
+	if users := a.baseMethodsFor(lang, d); len(users) > 0 {
+		extra += i18n.T(lang, "plans.base_users", strings.Join(users, ", ")) + "\n"
+	}
+	if len(parts) > 0 {
+		// По строке на способ: с пометкой «способ выключен» в одну строку
+		// на телефоне не помещалось.
+		extra += strings.Join(parts, "\n") + "\n"
+	}
+
+	rows := [][]models.InlineKeyboardButton{{btn(i18n.T(lang, "plans.btn_base_price"), in("b"))}}
+	// Кнопки цен — по две в ряд, как было: базовая открывает первый ряд.
+	for _, b := range priceBtns {
+		if last := len(rows) - 1; len(rows[last]) < 2 {
+			rows[last] = append(rows[last], b)
+			continue
+		}
+		rows = append(rows, []models.InlineKeyboardButton{b})
+	}
+	rows = append(rows,
+		[]models.InlineKeyboardButton{btn(i18n.T(lang, "plans.btn_traffic"), in("t")),
+			btn(i18n.T(lang, "plans.btn_devices"), in("d"))})
+	if d != nil && d.TrafficGB != nil {
+		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "plans.btn_traffic_inherit"), "pln:tcl:"+moStr+":"+p.Code)})
+	}
+	rows = append(rows,
+		[]models.InlineKeyboardButton{btn(i18n.T(lang, "plans.btn_month_squads"), "pln:sqm:"+moStr+":"+p.Code)},
+		navBack(lang, "pln:pr:"+p.Code),
+	)
 	a.sendPayKB(ctx, chatID, i18n.T(lang, "plans.prm_title",
-		planTitleHTML(lang, p), mo, price(base), price(p2p), price(yk), starsStr,
+		planTitleHTML(lang, p), mo, price(base), extra,
 		traffic, devices, squads), rows)
+}
+
+// baseMethodsFor — включённые способы, которые продают срок по базовой цене:
+// у перевода и ЮKassa своя цена срока перекрывает базовую, остальные
+// (ЮMoney, CryptoBot, Platega, Heleket) берут её всегда. Баланс — всегда
+// последним: оплата с баланса работает и при выключенном пополнении. Stars
+// продаются своей ценой, Tribute — ценой своей подписки, поэтому их тут нет.
+func (a *App) baseMethodsFor(lang string, d *model.PlanDuration) []string {
+	var out []string
+	for _, m := range payMethodOrder {
+		switch m {
+		case model.PayMethodStars, model.PayMethodTribute:
+			continue
+		case model.PayMethodP2P:
+			if d != nil && strings.TrimSpace(d.P2P) != "" {
+				continue
+			}
+		case model.PayMethodYooKassa:
+			if d != nil && strings.TrimSpace(d.YooKassa) != "" {
+				continue
+			}
+		}
+		if !a.methodEnabled(m) {
+			continue
+		}
+		if m == model.PayMethodP2P {
+			out = append(out, i18n.T(lang, "plans.m_p2p"))
+			continue
+		}
+		out = append(out, methodLabel(m))
+	}
+	return append(out, i18n.T(lang, "plans.m_balance"))
 }
 
 // monthAllowed ограничивает НОВЫЕ сроки редактора текущей сеткой: витрина,
@@ -227,7 +320,7 @@ func (a *App) askPlanPriceInput(ctx context.Context, chatID int64, kind string, 
 	if p == nil {
 		return
 	}
-	if !monthEditable(p, mo) {
+	if p.IsTraffic() || !monthEditable(p, mo) {
 		a.showPlanPricing(ctx, chatID, code)
 		return
 	}
@@ -246,6 +339,11 @@ func (a *App) askPlanPriceInput(ctx context.Context, chatID int64, kind string, 
 
 // askPlanValue взводит ввод значения уровня тарифа (валюта, лимит устройств).
 func (a *App) askPlanValue(ctx context.Context, chatID int64, code, input, key string) {
+	a.askPlanValueTo(ctx, chatID, code, input, key, "pln:pr:"+code)
+}
+
+// askPlanValueTo — askPlanValue с возвратом на экран back.
+func (a *App) askPlanValueTo(ctx context.Context, chatID int64, code, input, key, back string) {
 	if code == "" {
 		a.showPlansAdmin(ctx, chatID, a.plansPage(chatID))
 		return
@@ -258,7 +356,7 @@ func (a *App) askPlanValue(ctx context.Context, chatID int64, code, input, key s
 	ui.adminInput = input
 	ui.priceMonths = 0
 	ui.planCode = code
-	a.askInput(ctx, chatID, i18n.T(a.lang(chatID), key), "pln:pr:"+code)
+	a.askInput(ctx, chatID, i18n.T(a.lang(chatID), key), back)
 }
 
 // errPlanPriceInvalid — цена не разобрана как число.
@@ -318,9 +416,7 @@ func (a *App) showPlanSquadEditor(ctx context.Context, chatID int64, code string
 	if mo > 0 {
 		back = "pln:prm:" + strconv.Itoa(mo) + ":" + p.Code
 	}
-	a.mu.Lock()
-	panel := a.panel
-	a.mu.Unlock()
+	panel := a.panelClient()
 	if panel == nil {
 		a.sendPayKB(ctx, chatID, i18n.T(lang, "squads.no_panel"),
 			[][]models.InlineKeyboardButton{navBack(lang, back)})
@@ -352,40 +448,15 @@ func (a *App) showPlanSquadEditor(ctx context.Context, chatID int64, code string
 	} else {
 		inherited = true
 	}
-	isSel := func(uuid string) bool {
-		for _, u := range selInt {
-			if u == uuid {
-				return true
-			}
-		}
-		return false
-	}
 
 	h := planEditHash(p.Code)
 	moStr := strconv.Itoa(mo)
-	rows := make([][]models.InlineKeyboardButton, 0, len(intSquads)+len(extSquads)+3)
-	for _, sq := range intSquads {
-		mark := "⬜"
-		if isSel(sq.UUID) {
-			mark = "✅"
-		}
-		rows = append(rows, []models.InlineKeyboardButton{
-			btn(mark+" 🏠 "+sq.Name, "plq:i:"+moStr+":"+h+":"+sq.UUID),
-		})
-	}
-	for _, sq := range extSquads {
-		mark := "⬜"
-		if selExt == sq.UUID {
-			mark = "✅"
-		}
-		rows = append(rows, []models.InlineKeyboardButton{
-			btn(mark+" 📡 "+sq.Name, "plq:e:"+moStr+":"+h+":"+sq.UUID),
-		})
-	}
-	gone := goneSquadRows(lang, live, selInt, selExt,
-		func(u string) string { return "plq:i:" + moStr + ":" + h + ":" + u },
-		func(u string) string { return "plq:e:" + moStr + ":" + h + ":" + u })
-	rows = append(rows, gone...)
+	rows, gone := squadPickRows(lang, live, intSquads, extSquads, squadPick{
+		selInt: selInt,
+		selExt: selExt,
+		intCB:  func(u string) string { return "plq:i:" + moStr + ":" + h + ":" + u },
+		extCB:  func(u string) string { return "plq:e:" + moStr + ":" + h + ":" + u },
+	})
 	if mo > 0 {
 		rows = append(rows, []models.InlineKeyboardButton{
 			btn(i18n.T(lang, "pricing.sq_clear"), "pln:sqc:"+moStr+":"+p.Code),
@@ -450,20 +521,49 @@ func (a *App) onPlanSquadToggle(ctx context.Context, chatID int64, val string) {
 
 // html_ — короткий алиас экранирования для экранов тарифов: значения вводит
 // человек, а экраны уходят с разметкой.
-func html_(s string) string { return html.EscapeString(s) }
-
-// showPlanStrategy — выбор стратегии сброса трафика для тарифа.
+// showPlanStrategy — трафик и сброс срочного тарифа: период сброса, трафик
+// тарифа на период и что из этого выходит за каждый срок.
 func (a *App) showPlanStrategy(ctx context.Context, chatID int64, code string) {
 	lang := a.lang(chatID)
 	p := a.planForEdit(ctx, chatID, code)
 	if p == nil {
 		return
 	}
+	if p.IsTraffic() {
+		a.showPlanPricing(ctx, chatID, code)
+		return
+	}
 	a.getUI(chatID).planEdit = p.Code
-	a.sendPayKB(ctx, chatID, i18n.T(lang, "pricing.ask_strategy"), [][]models.InlineKeyboardButton{
-		{btn("📅 MONTH", "pln:sts:MONTH:"+p.Code), btn("🔁 MONTH_ROLLING", "pln:sts:MONTH_ROLLING:"+p.Code)},
-		{btn("🗓 WEEK", "pln:sts:WEEK:"+p.Code), btn("📆 DAY", "pln:sts:DAY:"+p.Code)},
-		{btn("♾ NO_RESET", "pln:sts:NO_RESET:"+p.Code)},
-		navBack(lang, "pln:pr:"+p.Code),
-	})
+	var terms []string
+	for _, d := range soldDurations(p) {
+		gb := p.TrafficGBFor(d)
+		line := i18n.T(lang, "buy.per_months", d.Months, trafficValue(lang, p.Strategy, gb))
+		// Итог — только если в срок входит больше одного периода, как на витрине.
+		if n, _ := model.TrafficPeriods(p.Strategy, d.Months); n > 1 {
+			if total := termTotal(lang, p.Strategy, d.Months, gb); total != "" {
+				line += i18n.T(lang, "plans.trs_total", total)
+			}
+		}
+		if d.TrafficGB != nil {
+			line += i18n.T(lang, "plans.trs_own")
+		}
+		terms = append(terms, "• "+html.EscapeString(line))
+	}
+	block := ""
+	if len(terms) > 0 {
+		block = i18n.T(lang, "plans.trs_terms", strings.Join(terms, "\n"))
+	}
+	var rows [][]models.InlineKeyboardButton
+	for _, st := range []string{"MONTH", "MONTH_ROLLING", "WEEK", "DAY", "NO_RESET"} {
+		label := resetName(lang, st)
+		if st == p.Strategy {
+			label = "✅ " + label
+		}
+		rows = append(rows, []models.InlineKeyboardButton{btn(label, "pln:sts:"+st+":"+p.Code)})
+	}
+	rows = append(rows,
+		[]models.InlineKeyboardButton{btn(i18n.T(lang, "plans.btn_plan_gb"), "pln:tgb:"+p.Code)},
+		navBack(lang, "pln:pr:"+p.Code))
+	a.sendPayKB(ctx, chatID, i18n.T(lang, "plans.trs_title", planTitleHTML(lang, p),
+		html.EscapeString(resetName(lang, p.Strategy)), html.EscapeString(trafficValue(lang, p.Strategy, p.TrafficGB)), block), rows)
 }

@@ -261,7 +261,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 	if author != 0 {
 		a.bindReferrer(ctx, chatID, refPayload(author), chatID < 0)
 	}
-	_ = a.store.UpsertUser(ctx, chatID)
+	_ = a.newUserRow(ctx, chatID)
 	a.rememberUser(ctx, chatID, username, firstName)
 	if err := a.store.SetWhitelisted(ctx, chatID, true); err != nil {
 		// Активация уже списана, но доступа нет — честно говорим об этом и
@@ -287,6 +287,92 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 func inviteParam(param string) (string, bool) {
 	code, ok := strings.CutPrefix(strings.TrimSpace(param), "inv_")
 	return code, ok && code != ""
+}
+
+// refAccessOn — включена ли настройка «реферальная ссылка открывает доступ».
+func (a *App) refAccessOn() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.botCfg != nil && a.botCfg.RefAccess
+}
+
+// setRefAccess переключает настройку и сохраняет конфиг.
+func (a *App) setRefAccess(ctx context.Context, on bool) {
+	a.mu.Lock()
+	if a.botCfg != nil {
+		a.botCfg.RefAccess = on
+	}
+	a.mu.Unlock()
+	_ = a.saveBotConfig(ctx)
+}
+
+// referrerHasAccess — может ли пригласивший открывать доступ своей ссылкой:
+// у него самого доступ есть и он не заблокирован.
+//
+// Ссылка админа вход НЕ открывает: реф-ссылка — это просто числовой ID, а ID
+// админа обычно известен (он же поддержка), и ref_<ID админа> стал бы
+// мастер-ключом от закрытого бота. Для своих у админа есть приглашения.
+func (a *App) referrerHasAccess(ctx context.Context, ref int64, rr *model.User) bool {
+	if ref == a.cfg.AdminID {
+		return false
+	}
+	if rr == nil || rr.Blocked {
+		return false
+	}
+	if ref < 0 {
+		// Аккаунт кабинета по почте: доступ ему даёт одобрение админа.
+		return rr.WebApproved && !rr.WebDenied
+	}
+	return a.accessGranted(ctx, ref)
+}
+
+// refAccessActive — реф-ссылка действительно открывает вход: бот «по
+// приглашениям», настройка включена И реферальная программа работает. Без
+// рефералки пригласившего некому засчитать, а ссылки ref_<id> собираются
+// руками — открывать по ним вход незачем.
+func (a *App) refAccessActive() bool {
+	return !a.userInvitesOn() && a.accessMode() == model.AccessInvite && a.refAccessOn() && a.referralCfg().Enabled
+}
+
+// redeemRefAccess — вход в бота «по приглашениям» по реферальной ссылке, если
+// это разрешено настройкой. Доступ получает только новичок (бот его ещё не
+// знает): кому админ доступ не сохранил или отозвал, чужая ссылка его не
+// вернёт. Пригласивший записывается тут же — после выдачи доступа строка
+// новичка уже есть, и обычная привязка по /start его бы пропустила.
+// Возвращает текст для пользователя ("" — молчать) и признак успеха.
+func (a *App) redeemRefAccess(ctx context.Context, chatID int64, payload string) (string, bool) {
+	if a.store == nil || !a.refAccessActive() {
+		return "", false
+	}
+	if !strings.HasPrefix(payload, "ref_") || a.accessGranted(ctx, chatID) {
+		return "", false
+	}
+	if u, _ := a.store.GetUser(ctx, chatID); u != nil {
+		return "", false
+	}
+	ref, rr := a.payloadReferrer(ctx, chatID, payload)
+	if rr == nil || !a.referrerHasAccess(ctx, ref, rr) {
+		return "", false
+	}
+	lang := a.lang(chatID)
+	if err := a.newUserRow(ctx, chatID); err != nil {
+		a.log.Error("ref-access: запись пользователя", "tg_id", chatID, "err", err)
+		return i18n.T(lang, "inv.grant_failed"), false
+	}
+	if err := a.store.SetWhitelisted(ctx, chatID, true); err != nil {
+		a.log.Error("ref-access: выдача доступа", "tg_id", chatID, "err", err)
+		return i18n.T(lang, "inv.grant_failed"), false
+	}
+	a.attachReferrer(ctx, chatID, ref, false)
+	a.log.Info("ref-access: доступ выдан по реферальной ссылке", "tg_id", chatID, "ref", ref)
+	// Ссылка — публичный ID, утечь может у любого: админ видит каждый вход и
+	// одним нажатием открывает карточку, где доступ отзывается.
+	alang := a.lang(a.cfg.AdminID)
+	a.notifyKB(ctx, a.cfg.AdminID, i18n.T(alang, "inv.ref_used_admin", a.userLabelByID(ctx, chatID), a.userLabelByID(ctx, ref)),
+		[][]models.InlineKeyboardButton{
+			{btn(i18n.T(alang, "inv.btn_ref_newcomer"), "usr:view:"+strconv.FormatInt(chatID, 10)), btn(i18n.T(alang, "inv.btn_ref_referrer"), "usr:view:"+strconv.FormatInt(ref, 10))},
+		})
+	return i18n.T(lang, "inv.ok"), true
 }
 
 // markOpenInvite — открытый бот: приглашение ничего не выдаёт, только
@@ -320,6 +406,12 @@ func (a *App) showAccess(ctx context.Context, chatID int64) {
 		}
 	}
 	text := i18n.T(lang, "access.title", modeName, i18n.T(lang, "access.hint_"+mode), active, total, granted, ids)
+	if mode == model.AccessInvite && !a.userInvitesOn() {
+		text += "\n\n" + i18n.T(lang, "access.ref_hint")
+		if a.refAccessOn() && !a.referralCfg().Enabled {
+			text += "\n\n" + i18n.T(lang, "access.ref_needs_referral")
+		}
+	}
 
 	pick := func(m, key string) models.InlineKeyboardButton {
 		label := i18n.T(lang, key)
@@ -351,6 +443,13 @@ func (a *App) showAccess(ctx context.Context, chatID int64) {
 			btn(i18n.T(lang, "inv.btn_new"), "acc:new"),
 			btn(i18n.T(lang, "inv.btn_list"), "acc:list"),
 		})
+		if mode == model.AccessInvite && !a.userInvitesOn() {
+			key := "access.btn_ref_off"
+			if a.refAccessOn() {
+				key = "access.btn_ref_on"
+			}
+			rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, key), "acc:ref")})
+		}
 	} else {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "inv.btn_list"), "acc:list")})
 	}
@@ -547,7 +646,7 @@ func (a *App) showInviteUses(ctx context.Context, chatID int64, code string, pag
 			return
 		}
 	}
-	text := i18n.T(lang, "inv.who_title", inv.Code, total)
+	text := i18n.T(lang, "inv.who_title", inv.Code, total) + "\n\n" + i18n.T(lang, "users.legend")
 	if total == 0 {
 		text = i18n.T(lang, "inv.who_empty", inv.Code)
 	}
@@ -608,6 +707,9 @@ func (a *App) onAccess(ctx context.Context, chatID int64, val string) {
 				a.notify(ctx, chatID, i18n.T(lang, "access.grandfathered", n))
 			}
 		}
+		a.showAccess(ctx, chatID)
+	case "ref":
+		a.setRefAccess(ctx, !a.refAccessOn())
 		a.showAccess(ctx, chatID)
 	case "uinv":
 		a.toggleUserInvites(ctx)

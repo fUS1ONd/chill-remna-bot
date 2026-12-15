@@ -55,13 +55,14 @@ type MiniProvider interface {
 	// p2pInApp — перевод на карту оформляется прямо в мини-аппе (реквизиты и
 	// загрузка чека на странице), а не уводом в чат. Старый фронт его не
 	// присылает и получает прежнее поведение.
-	MiniCheckout(ctx context.Context, tgID int64, plan string, months int, method string, shownPrice string, web, p2pInApp bool) MiniActionDTO
+	MiniCheckout(ctx context.Context, tgID int64, plan string, months int, pack, method string, shownPrice string, web, p2pInApp bool) MiniActionDTO
+	MiniTraffic(ctx context.Context, tgID int64) MiniTrafficDTO
 	// MiniPlanLink открывает тариф по его ссылке (start-параметр plan_<код>):
 	// тот же лимит перебора и тот же единственный ответ «недоступен», что в
 	// чате. Открытый тариф после этого можно купить.
 	MiniPlanLink(ctx context.Context, tgID int64, code string) MiniPlansDTO
 	// MiniWallet — кошелёк: баланс и на сколько его хватит по своему тарифу.
-	MiniWallet(ctx context.Context, tgID int64) MiniWalletDTO
+	MiniWallet(ctx context.Context, tgID int64, web bool) MiniWalletDTO
 	// MiniPayCheck перепроверяет у платёжек незакрытые счета человека — то же,
 	// что кнопка «Проверить оплату» в чате.
 	// since — когда выставлен счёт, которого ждёт экран (unix; 0 — не знаем):
@@ -93,10 +94,12 @@ type MiniProvider interface {
 	MiniInviteCreate(ctx context.Context, tgID int64) MiniInvitesDTO
 	// MiniInviteRevoke отзывает своё неиспользованное Приглашение.
 	MiniInviteRevoke(ctx context.Context, tgID int64, code string) MiniInvitesDTO
-	// MiniPromo applies a promo code (mirrors the chat promo flow).
-	MiniPromo(ctx context.Context, tgID int64, code string) MiniPromoDTO
+	// MiniPromo applies a promo code (mirrors the chat promo flow). web —
+	// вход через кабинет на сайте, а не мини-апп в Telegram: место активации
+	// записывается в историю кода.
+	MiniPromo(ctx context.Context, tgID int64, code string, web bool) MiniPromoDTO
 	// MiniTopUpOptions returns preset top-up amounts + enabled methods.
-	MiniTopUpOptions(ctx context.Context, tgID int64) MiniTopUpOptionsDTO
+	MiniTopUpOptions(ctx context.Context, tgID int64, web bool) MiniTopUpOptionsDTO
 	// MiniTopUp creates a balance top-up payment (yk/cb) and returns the URL.
 	// web — запрос из браузерного кабинета: ссылка мини-аппа там не работает.
 	MiniTopUp(ctx context.Context, tgID int64, kopecks int64, method string, web bool) MiniActionDTO
@@ -130,10 +133,15 @@ type MiniProvider interface {
 	CabinetEmailRegister(ctx context.Context, email, password, start string) (int64, error)
 	CabinetEmailLogin(ctx context.Context, email, password string) (int64, error)
 	CabinetGate(ctx context.Context, tgID int64, isEmail bool) error
+	// CabinetApproval — модерация кабинета без проверки режима доступа бота
+	// (её страж запросов уже сделал через MiniAccessDenied).
+	CabinetApproval(ctx context.Context, tgID int64, isEmail bool) error
 	// CabinetAccount — состояние аккаунта для экрана «Аккаунт».
 	CabinetAccount(ctx context.Context, tgID int64) CabinetAccountDTO
 	// CabinetMoneyBlocked — платные действия закрыты до подтверждения почты.
 	CabinetMoneyBlocked(ctx context.Context, tgID int64) bool
+	// CabinetTrialAllowed — аккаунту можно взять пробный период.
+	CabinetTrialAllowed(ctx context.Context, tgID int64) bool
 	// MailReady — отправка писем настроена.
 	MailReady() bool
 	CabinetSendVerify(ctx context.Context, tgID int64) error
@@ -188,7 +196,8 @@ type MiniReferralDTO struct {
 	// Telegram); пусто, когда кабинет выключен.
 	CabinetLink string `json:"cabinet_link,omitempty"`
 	// CabinetFirst — у аккаунта нет Telegram: ссылку на кабинет показать первой.
-	CabinetFirst bool `json:"cabinet_first,omitempty"`
+	CabinetFirst bool   `json:"cabinet_first,omitempty"`
+	Note         string `json:"note,omitempty"`
 }
 
 // MiniInvitesDTO — экран «Пригласить друга». Allowed=false — права
@@ -300,6 +309,7 @@ type MiniActionDTO struct {
 	// IssuedAt — когда выставлен счёт по PayURL (unix, время сервера): экран
 	// ожидания спрашивает, была ли оплата после этого момента.
 	IssuedAt int64 `json:"issued_at,omitempty"`
+	Done     bool  `json:"done,omitempty"`
 }
 
 // MiniAutoPayDTO describes automatic renewal for the current user: whether the
@@ -341,11 +351,17 @@ type CabinetAccountDTO struct {
 	EmailVerified bool `json:"email_verified"`
 	// TgLinked — Telegram привязан (или это изначально телеграм-аккаунт).
 	TgLinked bool `json:"tg_linked"`
+	// TgName — @username привязанного Telegram, без него имя; пусто — бот
+	// его ещё не знает.
+	TgName string `json:"tg_name,omitempty"`
 	// MailOn — отправка писем настроена. Без неё кабинет не предлагает ни
 	// подтверждение, ни восстановление пароля.
 	MailOn bool `json:"mail_on"`
 	// MoneyBlocked — платные действия закрыты до подтверждения адреса.
 	MoneyBlocked bool `json:"money_blocked"`
+	// TrialAfterVerify — после подтверждения адреса аккаунту станет доступен
+	// пробный период.
+	TrialAfterVerify bool `json:"trial_after_verify,omitempty"`
 }
 
 // MiniMenuDTO mirrors navRow predicates so the front-end shows exactly the
@@ -363,8 +379,9 @@ type MiniMenuDTO struct {
 	// Приглашений (как в чате). С включённым тумблером ReferralOn ложно
 	// всегда: ref_-ссылка в этом режиме не показывается.
 	UserInvites bool `json:"user_invites,omitempty"`
-	// TopUpOn — включено ли пополнение баланса. Кошелёк как таковой остаётся:
-	// на баланс приходят реферальные начисления, тратить их можно всегда.
+	// TopUpOn — включено ли пополнение баланса. Кошелёк в меню показывается,
+	// пока пополнение включено или на балансе есть деньги (рефералка,
+	// промокод), — как в чате; тратить баланс можно всегда.
 	TopUpOn    bool     `json:"topup_on"`
 	PayMethods []string `json:"pay_methods"`
 	// PayLabels / PayNotes — названия и описания способов оплаты по коду
@@ -395,6 +412,8 @@ type MiniMenuDTO struct {
 	OwnPlan   string `json:"own_plan,omitempty"`
 	RenewNote string `json:"renew_note,omitempty"`
 	RenewGone bool   `json:"renew_gone,omitempty"`
+
+	TrafficOwner bool `json:"traffic_owner,omitempty"`
 }
 
 // MiniLegalDTO — один документ сервиса: ссылка на страницу и/или текст,
@@ -414,6 +433,7 @@ type MiniSubDTO struct {
 	Status      string `json:"status"`
 	ExpireAt    string `json:"expire_at"`
 	ExpireTS    int64  `json:"expire_ts,omitempty"`
+	Eternal     bool   `json:"eternal,omitempty"`
 	SubURL      string `json:"sub_url"`
 	DevicesUsed int    `json:"devices_used"`
 	DeviceLimit int    `json:"device_limit"`
@@ -474,14 +494,17 @@ type MiniPlanDTO struct {
 	// Tribute — тариф продаётся через Tribute (привязана подписка). Способ
 	// общий в списке, но кнопка есть только у таких тарифов.
 	Tribute bool `json:"tribute,omitempty"`
-	// TributeTerms — сроки, которые бот выдаёт по подписке Tribute тарифа
-	// (пусто — периоды подписки неизвестны).
-	TributeTerms []string `json:"tribute_terms,omitempty"`
+	// TributeHint — какие сроки подписки Tribute выдают доступ: тот же текст,
+	// что в чате (пусто — периоды неизвестны или текст убран).
+	TributeHint string `json:"tribute_hint,omitempty"`
 	// Durations — продаваемые сроки тарифа.
 	Durations []MiniDurationDTO `json:"durations"`
 	// Own — тариф последней покупки человека (показывается и тогда, когда
 	// витрина прячет его режимом «по ссылке»: продление своего не отрезается).
-	Own bool `json:"own,omitempty"`
+	Own         bool   `json:"own,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	TrafficNote string `json:"traffic_note,omitempty"`
+	ReplaceNote string `json:"replace_note,omitempty"`
 }
 
 // MiniDurationDTO — один срок тарифа.
@@ -489,8 +512,15 @@ type MiniDurationDTO struct {
 	Months   int    `json:"months"`
 	Price    string `json:"price"`
 	Currency string `json:"currency"`
+	Stars    int    `json:"stars,omitempty"`
 	// TrafficGB is the duration's traffic allowance in GB; 0 means unlimited.
 	TrafficGB int `json:"traffic_gb"`
+	// TrafficText — тот же лимит с периодом сброса («100 ГБ в месяц»), как в
+	// чате; пусто — безлимит.
+	TrafficText string `json:"traffic_text,omitempty"`
+	// TrafficTerm — трафик за весь срок («300 ГБ», «≈1300 ГБ»); пусто — в срок
+	// укладывается один период или строка убрана в «Текстах бота».
+	TrafficTerm string `json:"traffic_term,omitempty"`
 	// Devices — лимит устройств срока: свой у тарифа, а без него — по
 	// умолчанию панели; 0 — показать нечего. DevicesUnlim — панель устройства
 	// не ограничивает (контроль устройств выключен).
@@ -516,6 +546,25 @@ type MiniDurationDTO struct {
 	SwitchDays int `json:"switch_days,omitempty"`
 }
 
+type MiniTrafficDTO struct {
+	Owner   bool          `json:"owner"`
+	Notice  string        `json:"notice,omitempty"`
+	Plan    string        `json:"plan,omitempty"`
+	Code    string        `json:"code,omitempty"`
+	LimitOK bool          `json:"limit_ok,omitempty"`
+	Used    int64         `json:"used,omitempty"`
+	Limit   int64         `json:"limit,omitempty"`
+	Packs   []MiniPackDTO `json:"packs,omitempty"`
+}
+
+type MiniPackDTO struct {
+	ID       string `json:"id"`
+	GB       int    `json:"gb"`
+	Price    string `json:"price,omitempty"`
+	Currency string `json:"currency,omitempty"`
+	Stars    int    `json:"stars,omitempty"`
+}
+
 // MiniCountryDTO is one destination country available to a plan.
 type MiniCountryDTO struct {
 	Flag string `json:"flag,omitempty"`
@@ -524,7 +573,8 @@ type MiniCountryDTO struct {
 }
 
 type MiniPlansDTO struct {
-	Plans []MiniPlanDTO `json:"plans"`
+	Plans   []MiniPlanDTO `json:"plans"`
+	Traffic []MiniPlanDTO `json:"traffic,omitempty"`
 	// Notice — почему витрина пуста (активный триал), текст для экрана.
 	Notice string `json:"notice,omitempty"`
 }
@@ -533,6 +583,18 @@ type MiniPlansDTO struct {
 type MiniConnectButtonDTO struct {
 	Text string `json:"text"`
 	URL  string `json:"url"`
+	// Copy — кнопка копирует URL, а не открывает его.
+	Copy bool `json:"copy,omitempty"`
+	// OpenURL — переходник для ссылки со своей схемой (только мини-апп).
+	OpenURL string `json:"open_url,omitempty"`
+}
+
+// MiniConnectBlockDTO — раздел инструкции приложения после добавления
+// подписки: название, текст и кнопки.
+type MiniConnectBlockDTO struct {
+	Title   string                 `json:"title"`
+	Text    string                 `json:"text,omitempty"`
+	Buttons []MiniConnectButtonDTO `json:"buttons,omitempty"`
 }
 
 // MiniConnectAppDTO is one VPN client app the user can install and import the
@@ -544,6 +606,12 @@ type MiniConnectAppDTO struct {
 	Deeplink string                 `json:"deeplink,omitempty"`
 	AddDesc  string                 `json:"add_desc,omitempty"`
 	Installs []MiniConnectButtonDTO `json:"installs,omitempty"`
+	// Copies — кнопки копирования из блоков установки и добавления подписки.
+	Copies []MiniConnectButtonDTO `json:"copies,omitempty"`
+	// More — остальные разделы инструкции, фронт показывает их свёрнутыми.
+	More []MiniConnectBlockDTO `json:"more,omitempty"`
+	// OpenURL — переходник для Deeplink (только мини-апп).
+	OpenURL string `json:"open_url,omitempty"`
 }
 
 // MiniConnectDTO carries the subscription URL plus the iOS/Android app lists.
@@ -645,10 +713,11 @@ func legalFreePaths(path string) bool {
 // moneyPath — ручки, за которыми стоят деньги или выдача дней. Ровно этот
 // список закрыт до подтверждения почты; чтение подписки, ссылок и документов
 // остаётся доступным, иначе человек не увидел бы даже того, за что уже платил.
+// Пробного периода здесь нет: у него свой гейт (handleMiniTrial).
 func moneyPath(path string) bool {
 	switch path {
 	case "/api/miniapp/checkout", "/api/miniapp/topup", "/api/miniapp/promo",
-		"/api/miniapp/trial", "/api/miniapp/autopay", "/api/cabinet/p2p/screenshot":
+		"/api/miniapp/autopay", "/api/cabinet/p2p/screenshot":
 		return true
 	}
 	return false
@@ -689,7 +758,7 @@ func (s *Server) miniGuard(w http.ResponseWriter, r *http.Request) (id int64, we
 	// пропуск живёт семь суток, и без этого отзыв доступа не действовал бы всю
 	// неделю.
 	if web {
-		if err := s.mini.CabinetGate(r.Context(), id, id < 0); err != nil {
+		if err := s.mini.CabinetApproval(r.Context(), id, id < 0); err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return 0, false, false
 		}
@@ -807,19 +876,21 @@ func (s *Server) handleMiniPlans(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMiniTrial(w http.ResponseWriter, r *http.Request) {
-	id, web, ok := s.miniGuard(w, r)
+	id, _, ok := s.miniGuard(w, r)
 	if !ok {
-		return
-	}
-	// В кабинете пробный период доступен только тем, кто вошёл через
-	// Telegram: это тот же проверенный аккаунт, что и в чате. Аккаунт по почте
-	// заводится на любой ящик — ему триал не выдаётся никогда.
-	if web && id < 0 {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "триал недоступен в веб-кабинете"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	// Вошедший через Telegram — тот же проверенный аккаунт, что и в чате.
+	// Аккаунт по почте заводится на любой ящик: ему триал выдаётся, только
+	// если это включено и почта подтверждена либо аккаунт одобрен
+	// администратором. Общий гейт подтверждения почты этот путь не закрывает:
+	// одобренному подтверждение не требуется.
+	if !s.mini.CabinetTrialAllowed(ctx, id) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "пробный период недоступен"})
+		return
+	}
 	writeJSON(w, http.StatusOK, s.mini.MiniTrial(ctx, id))
 }
 
@@ -842,7 +913,8 @@ func (s *Server) handleMiniCheckout(w http.ResponseWriter, r *http.Request) {
 		// фронта из кэша: тогда сверять не с чем и поведение прежнее.
 		Price string `json:"price"`
 		// P2PInApp — фронт умеет принять реквизиты перевода и чек на месте.
-		P2PInApp bool `json:"p2p_inapp"`
+		P2PInApp bool   `json:"p2p_inapp"`
+		Pack     string `json:"pack"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
@@ -851,11 +923,21 @@ func (s *Server) handleMiniCheckout(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 	issued := time.Now().Unix()
-	res := s.mini.MiniCheckout(ctx, id, req.Plan, req.Months, req.Method, req.Price, web, req.P2PInApp)
+	res := s.mini.MiniCheckout(ctx, id, req.Plan, req.Months, req.Pack, req.Method, req.Price, web, req.P2PInApp)
 	if res.PayURL != "" {
 		res.IssuedAt = issued
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleMiniTraffic(w http.ResponseWriter, r *http.Request) {
+	id, _, ok := s.miniGuard(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.mini.MiniTraffic(ctx, id))
 }
 
 // handleMiniAutoPay returns the user's automatic-renewal state.
@@ -945,7 +1027,7 @@ func (s *Server) handleMiniInviteRevoke(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleMiniPromo(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := s.miniGuard(w, r)
+	id, web, ok := s.miniGuard(w, r)
 	if !ok {
 		return
 	}
@@ -963,17 +1045,17 @@ func (s *Server) handleMiniPromo(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.mini.MiniPromo(ctx, id, req.Code))
+	writeJSON(w, http.StatusOK, s.mini.MiniPromo(ctx, id, req.Code, web))
 }
 
 func (s *Server) handleMiniTopUpOptions(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := s.miniGuard(w, r)
+	id, web, ok := s.miniGuard(w, r)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.mini.MiniTopUpOptions(ctx, id))
+	writeJSON(w, http.StatusOK, s.mini.MiniTopUpOptions(ctx, id, web))
 }
 
 func (s *Server) handleMiniTopUp(w http.ResponseWriter, r *http.Request) {
@@ -1049,13 +1131,17 @@ func (v *jsonID) UnmarshalJSON(b []byte) error {
 }
 
 func (s *Server) handleMiniConnect(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := s.miniGuard(w, r)
+	id, web, ok := s.miniGuard(w, r)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.mini.MiniConnect(ctx, id))
+	d := s.mini.MiniConnect(ctx, id)
+	if !web {
+		d = withOpenLinks(d, openLinkKey(s.mini.MiniBotToken()), time.Now())
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 func (s *Server) handleMiniResetDevices(w http.ResponseWriter, r *http.Request) {
@@ -1070,13 +1156,13 @@ func (s *Server) handleMiniResetDevices(w http.ResponseWriter, r *http.Request) 
 
 // handleMiniWallet — кошелёк: баланс и прогноз по своему тарифу.
 func (s *Server) handleMiniWallet(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := s.miniGuard(w, r)
+	id, web, ok := s.miniGuard(w, r)
 	if !ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.mini.MiniWallet(ctx, id))
+	writeJSON(w, http.StatusOK, s.mini.MiniWallet(ctx, id, web))
 }
 
 // handleMiniPayCheck — ручная перепроверка незакрытых счетов человека.

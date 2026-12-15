@@ -37,7 +37,7 @@ func TestMiniInvites_CreateShareRevoke(t *testing.T) {
 	a.botCfg.Webhook.PublicBaseURL = "https://lk.example.org"
 
 	d := a.MiniInvites(ctx, uinvAuthor)
-	if !d.Allowed || len(d.Invites) != 0 || d.MaxActive != 3 || d.TTLDays != 30 || d.Bonus == nil || d.Bonus.BonusValue != 50 {
+	if !d.Allowed || len(d.Invites) != 0 || d.MaxActive != 20 || d.TTLDays != 30 || d.Bonus == nil || d.Bonus.BonusValue != 50 {
 		t.Fatalf("пустой экран: %+v", d)
 	}
 	d = a.MiniInviteCreate(ctx, uinvAuthor)
@@ -78,14 +78,14 @@ func TestMiniInvites_CreateShareRevoke(t *testing.T) {
 func TestMiniInvites_LimitAndForeign(t *testing.T) {
 	a, _, fs := uinvApp(t)
 	ctx := context.Background()
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 20; i++ {
 		if d := a.MiniInviteCreate(ctx, uinvAuthor); !d.OK {
 			t.Fatalf("создание %d: %+v", i, d)
 		}
 	}
 	d := a.MiniInviteCreate(ctx, uinvAuthor)
-	if d.OK || d.Error != "⚠️ У вас уже 3 активных приглашения. Отзовите одно или дождитесь, пока друг им воспользуется." || len(d.Invites) != 3 {
-		t.Fatalf("четвёртое: %+v", d)
+	if d.OK || d.Error != "⚠️ У вас уже 20 активных приглашений. Отзовите одно или дождитесь, пока друг им воспользуется." || len(d.Invites) != 20 {
+		t.Fatalf("двадцать первое: %+v", d)
 	}
 	const other = int64(1000000502)
 	_ = fs.UpsertUser(ctx, other)
@@ -93,7 +93,7 @@ func TestMiniInvites_LimitAndForeign(t *testing.T) {
 	if d := a.MiniInviteRevoke(ctx, other, d.Invites[0].Code); d.OK {
 		t.Fatalf("отозвано чужое: %+v", d)
 	}
-	if n := len(activeInvitesOf(t, fs, uinvAuthor)); n != 3 {
+	if n := len(activeInvitesOf(t, fs, uinvAuthor)); n != 20 {
 		t.Fatalf("активных у Автора: %d", n)
 	}
 }

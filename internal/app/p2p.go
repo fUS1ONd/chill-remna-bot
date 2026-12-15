@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"html"
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-telegram/bot/models"
@@ -154,16 +156,21 @@ func (a *App) showPlans(ctx context.Context, chatID int64) {
 		a.sendHome(ctx, chatID, i18n.T(lang, "err.storage"))
 		return
 	}
+	// Свой тариф в режиме «по ссылке» витрина прячет, но продлевать его
+	// человек вправе в любой день — как в мини-аппе.
+	if own := a.ownLinkPlan(ctx, a.userPlanCode(ctx, chatID)); own != nil {
+		plans = append(plans, *own)
+	}
 	switch {
 	case len(plans) == 1:
-		a.showPlanOfferView(ctx, chatID, &plans[0], offerView{})
+		a.showPlanOfferView(ctx, chatID, &plans[0], offerView{promo: true})
 		return
 	case len(plans) == 0 && anySellable:
 		// Продаваемые тарифы есть, но все закрыты от этого покупателя.
-		a.sendKB(ctx, chatID, i18n.T(lang, "buy.not_available"), [][]models.InlineKeyboardButton{homeRow(lang)})
+		a.sendKB(ctx, chatID, i18n.T(lang, "buy.not_available"), [][]models.InlineKeyboardButton{promoRow(lang), homeRow(lang)})
 		return
 	case len(plans) == 0:
-		a.sendKB(ctx, chatID, i18n.T(lang, "buy.no_plans"), [][]models.InlineKeyboardButton{homeRow(lang)})
+		a.sendKB(ctx, chatID, i18n.T(lang, "buy.no_plans"), [][]models.InlineKeyboardButton{promoRow(lang), homeRow(lang)})
 		return
 	}
 
@@ -171,7 +178,12 @@ func (a *App) showPlans(ctx context.Context, chatID int64) {
 	for i := range plans {
 		p := &plans[i]
 		label := planTitle(lang, p)
-		if from, months := planMinPrice(p); from != "" {
+		if p.IsTraffic() {
+			t := trafficTerms(p)
+			if s := i18n.T(lang, "buy.traffic_price", a.trafficPriceLabel(p, t.Price, t.Stars)); s != "" {
+				label += " · " + s
+			}
+		} else if from, months := planMinPrice(p); from != "" {
 			// Приписку админ может убрать в «Текстах бота» — тогда без
 			// разделителя. Срок рядом с ценой: самая низкая цена — не всегда
 			// месячная.
@@ -182,7 +194,7 @@ func (a *App) showPlans(ctx context.Context, chatID int64) {
 		}
 		rows = append(rows, []models.InlineKeyboardButton{btn(label, "plo:"+p.Code)})
 	}
-	rows = append(rows, homeRow(lang))
+	rows = append(rows, promoRow(lang), homeRow(lang))
 	a.sendKBSection(ctx, chatID, assets.SectionBuySubscription, i18n.T(lang, "buy.choose_tariff"), rows)
 }
 
@@ -232,12 +244,28 @@ func (a *App) storefrontPlans(ctx context.Context, tgID int64) (visible []model.
 
 // planSellsAnything — есть ли у тарифа хоть один продаваемый срок.
 func planSellsAnything(p *model.Plan) bool {
+	if p.IsTraffic() {
+		return trafficPlanSells(p)
+	}
+	if !p.KnownKind() {
+		return false
+	}
+	return planDurationsOnSale(p) > 0
+}
+
+// planDurationsOnSale — сколько сроков тариф продаёт: срок с непустой базовой
+// ценой, тот же признак, по которому срок рисуют витрина и мини-апп. Срок со
+// стёртой базовой ценой в тарифе остаётся — снятый с продажи, со своими
+// переопределениями цен и лимитов, которые вернутся вместе с ценой, — но
+// проданным не считается.
+func planDurationsOnSale(p *model.Plan) int {
+	n := 0
 	for i := range p.Durations {
 		if p.Durations[i].Months > 0 && p.Durations[i].Base != "" {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
 }
 
 // planMinPrice — минимальная базовая цена тарифа для подписи «от …».
@@ -341,44 +369,47 @@ func (a *App) showMethodsSale(ctx context.Context, chatID int64, s *sale) {
 	// тариф в другой валюте не продают — их кнопки прячутся, счёт всё равно не
 	// выставится.
 	gridCur := a.saleGridCurrency(s)
+	// Чат — это Telegram: способы, снятые с него в «Доступности», не
+	// показываются.
+	tg := func(method string) bool { return a.payShown(method, false) }
 
 	var rows [][]models.InlineKeyboardButton
 	// У каждой кнопки — своя цена: без проверки P2P выдавал бы реквизиты с
 	// пустой суммой, а Stars вёл в тупик «оплата звёздами недоступна».
-	if p2p.Enabled && base != "" && a.saleFiat(s, model.PayMethodP2P) != "" && gridCur {
+	if p2p.Enabled && tg(model.PayMethodP2P) && base != "" && a.saleFiat(s, model.PayMethodP2P) != "" && gridCur {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "method.p2p_btn", methodName(lang, model.PayMethodP2P)), "method:p2p")})
 	}
-	if yk.Enabled && base != "" && a.saleFiat(s, model.PayMethodYooKassa) != "" && a.ykSaleCurrencyOK(s) {
+	if yk.Enabled && tg(model.PayMethodYooKassa) && base != "" && a.saleFiat(s, model.PayMethodYooKassa) != "" && a.ykSaleCurrencyOK(s) {
 		label := i18n.T(lang, "method.yk_btn", methodName(lang, model.PayMethodYooKassa), a.saleFiat(s, model.PayMethodYooKassa)+curSuffix(a.curFor(model.PayMethodYooKassa)))
 		rows = append(rows, []models.InlineKeyboardButton{btn(label, "method:yk")})
 	}
-	if stars.Enabled && a.saleStars(s) > 0 && base != "" {
+	if stars.Enabled && tg(model.PayMethodStars) && a.saleStars(s) > 0 && (base != "" || s.traffic()) {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "method.stars_btn", methodName(lang, model.PayMethodStars), a.saleStars(s)), "method:stars")})
 	}
 	// CryptoBot принимает не любую фиатную валюту: с чужой счёт не выставится,
 	// и кнопка вела бы в отказ.
 	_, cbCurOK := cbFiat(a.pricing().Currency)
-	if cb.Enabled && base != "" && gridCur && cbCurOK {
+	if cb.Enabled && tg(model.PayMethodCryptoBot) && base != "" && gridCur && cbCurOK {
 		label := i18n.T(lang, "method.cb_btn", methodName(lang, model.PayMethodCryptoBot), base+curSuffix(curSymbol(a.hlCurrency())))
 		rows = append(rows, []models.InlineKeyboardButton{btn(label, "method:cb")})
 	}
-	if a.plConfig().Enabled && a.saleFiat(s, model.PayMethodPlatega) != "" && gridCur && a.plGridCurrencyOK() {
+	if a.plConfig().Enabled && tg(model.PayMethodPlatega) && a.saleFiat(s, model.PayMethodPlatega) != "" && gridCur && a.plGridCurrencyOK() {
 		label := i18n.T(lang, "method.pl_btn", methodName(lang, model.PayMethodPlatega), a.saleFiat(s, model.PayMethodPlatega)+curSuffix(curRUB))
 		rows = append(rows, []models.InlineKeyboardButton{btn(label, "method:pl")})
 	}
-	if a.hlConfig().Enabled && base != "" && gridCur {
+	if a.hlConfig().Enabled && tg(model.PayMethodHeleket) && base != "" && gridCur {
 		label := i18n.T(lang, "method.hl_btn", methodName(lang, model.PayMethodHeleket), base+curSuffix(curSymbol(a.hlCurrency())))
 		rows = append(rows, []models.InlineKeyboardButton{btn(label, "method:hl")})
 	}
 	// ЮMoney — только рубли и только при публичном адресе бота (ymSellable).
-	if a.ymSellable() && a.saleFiat(s, model.PayMethodYooMoney) != "" && gridCur && a.plGridCurrencyOK() {
+	if a.ymSellable() && tg(model.PayMethodYooMoney) && a.saleFiat(s, model.PayMethodYooMoney) != "" && gridCur && a.plGridCurrencyOK() {
 		label := i18n.T(lang, "method.ym_btn", methodName(lang, model.PayMethodYooMoney), a.saleFiat(s, model.PayMethodYooMoney)+curSuffix(curRUB))
 		rows = append(rows, []models.InlineKeyboardButton{btn(label, "method:ym")})
 	}
 	// Tribute продаёт тариф своей подпиской: кнопка есть у тарифа с
 	// привязанной подпиской (у «Базового» — со ссылкой оплаты). Сравнивается
 	// код: «Базовый» с витрины приходит строкой тарифа, а не пустым Plan.
-	if url, _ := a.tributeOffer(lang, s.Plan, s.planCode()); url != "" {
+	if url, _ := a.tributeOffer(lang, s.Plan, s.planCode()); url != "" && tg(model.PayMethodTribute) {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "method.trb_btn", methodName(lang, model.PayMethodTribute)), "method:trb")})
 	}
 
@@ -398,19 +429,25 @@ func (a *App) showMethodsSale(ctx context.Context, chatID int64, s *sale) {
 	}
 	if len(rows) == 0 {
 		empty := [][]models.InlineKeyboardButton{}
-		if a.topUpEnabled() {
+		if a.topUpOpen(false) {
 			empty = append(empty, []models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_topup"), "menu:topup")})
 		}
 		a.sendPayKB(ctx, chatID, i18n.T(lang, "buy.no_methods"), append(empty, navBack(lang, cbPlanBack)))
 		return
 	}
 
-	if a.topUpEnabled() {
+	if a.topUpOpen(false) {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_topup"), "menu:topup")})
 	}
-	// «Назад» — к карточке тарифа, выбрать другой срок.
-	rows = append(rows, navBack(lang, cbPlanBack))
+	back := cbPlanBack
+	if s.Pack != nil {
+		back = cbTrafficPacks
+	}
+	rows = append(rows, navBack(lang, back))
 	caption := i18n.T(lang, "buy.choose_method", kopecksToRub(bal))
+	if s.traffic() {
+		caption = i18n.T(lang, "buy.traffic_line", html.EscapeString(trafficInvoiceDesc(lang, a.saleSnapshot(s))), a.trafficPriceLabel(s.Plan, base, a.saleStars(s))) + "\n\n" + caption
+	}
 	// Смена тарифа: показываем зачёт остатка теми же цифрами, которые применит
 	// финализация, — человек должен видеть сдвиг срока ДО оплаты.
 	if cred := a.switchCreditFor(ctx, chatID, s); cred != 0 {
@@ -433,6 +470,18 @@ func (a *App) showMethodsSale(ctx context.Context, chatID int64, s *sale) {
 	a.sendPayKB(ctx, chatID, caption, rows)
 }
 
+// chatMethodFull — код кнопки способа в чате → способ оплаты.
+var chatMethodFull = map[string]string{
+	"p2p":   model.PayMethodP2P,
+	"stars": model.PayMethodStars,
+	"yk":    model.PayMethodYooKassa,
+	"cb":    model.PayMethodCryptoBot,
+	"pl":    model.PayMethodPlatega,
+	"ym":    model.PayMethodYooMoney,
+	"hl":    model.PayMethodHeleket,
+	"trb":   model.PayMethodTribute,
+}
+
 func (a *App) onMethod(ctx context.Context, chatID int64, val string) {
 	if a.perpetualHome(ctx, chatID) {
 		return
@@ -442,6 +491,14 @@ func (a *App) onMethod(ctx context.Context, chatID int64, val string) {
 	// гейт включить (тот же порядок, что у гейта доступности тарифа).
 	if a.legalRequired(ctx, chatID) {
 		a.askLegal(ctx, chatID)
+		return
+	}
+	// Кнопка могла пролежать в переписке, а способ за это время сняли с
+	// Telegram: вместо счёта — свежий список способов.
+	if m, ok := chatMethodFull[val]; ok && !a.payShown(m, false) {
+		if s := a.saleOrAskPrice(ctx, chatID, false); s != nil {
+			a.showMethodsSale(ctx, chatID, s)
+		}
 		return
 	}
 	switch val {
@@ -547,7 +604,11 @@ func (a *App) issueCardSale(ctx context.Context, chatID int64, s *sale) error {
 		return err
 	}
 	idStr := strconv.FormatInt(reqID, 10)
-	a.sendKB(ctx, chatID, withPayNote(lang, model.PayMethodP2P, i18n.T(lang, "p2p.card", s.Months, price+curSuffix(curRUB), card)),
+	text := i18n.T(lang, "p2p.card", s.Months, price+curSuffix(curRUB), card)
+	if s.traffic() {
+		text = i18n.T(lang, "p2p.card_traffic", html.EscapeString(trafficInvoiceDesc(lang, a.saleSnapshot(s))), price+curSuffix(curRUB), card)
+	}
+	a.sendKB(ctx, chatID, withPayNote(lang, model.PayMethodP2P, text),
 		[][]models.InlineKeyboardButton{{
 			btn(i18n.T(lang, "p2p.paid_btn"), "p2p:paid:"+idStr),
 			btn(i18n.T(lang, "btn.cancel"), "p2p:cancel:"+idStr),
@@ -575,13 +636,6 @@ func (a *App) nextP2PCardIdx(p2p model.P2PConfig) int {
 	}
 	n := a.p2pRotate.Add(1) - 1
 	return int(n % uint64(len(p2p.Cards)))
-}
-
-// prepareP2PCard picks the next card, creates an awaiting P2P request and
-// returns the card + price + request id, without messaging the user (shared by
-// the chat flow and the web cabinet).
-func (a *App) prepareP2PCard(ctx context.Context, chatID int64, months int) (card, price string, reqID int64, err error) {
-	return a.prepareP2PCardSale(ctx, chatID, baseSale(months))
 }
 
 func (a *App) prepareP2PCardSale(ctx context.Context, chatID int64, s *sale) (card, price string, reqID int64, err error) {
@@ -626,6 +680,11 @@ func (a *App) prepareP2PCardSale(ctx context.Context, chatID int64, s *sale) (ca
 		if open.IsTopUp() {
 			return "", "", 0, &p2pBusyErr{req: open}
 		}
+		if open.Snapshot.IsTraffic() || s.traffic() {
+			if !sameTrafficDeal(open.Snapshot, s) {
+				return "", "", 0, &p2pBusyErr{req: open}
+			}
+		}
 		if open.Card != "" {
 			a.payLog(ctx, model.PayMethodP2P, p2pExt(open.ID), chatID, "request_reused", "months=%d price=%s", open.Months, open.Price)
 			return open.Card, open.Price, open.ID, nil
@@ -644,6 +703,9 @@ func (a *App) prepareP2PCardSale(ctx context.Context, chatID int64, s *sale) (ca
 	a.mu.Unlock()
 
 	req := &model.P2PRequest{TelegramID: chatID, Months: months, Price: price, Status: model.P2PAwaiting, Card: card, Snapshot: a.saleSnapshot(s)}
+	if s.traffic() {
+		req.Months, req.Purpose = 0, trafficPurpose(req.Snapshot)
+	}
 	if err = a.store.CreateP2PRequest(ctx, req); err != nil {
 		return "", "", 0, err
 	}
@@ -673,6 +735,9 @@ func (a *App) showOpenP2P(ctx context.Context, chatID int64, req *model.P2PReque
 func (a *App) p2pUserCardText(lang string, req *model.P2PRequest) string {
 	if req.IsTopUp() {
 		return i18n.T(lang, "p2p.topup_card", req.Price+curSuffix(curRUB), a.p2pReqCard(req))
+	}
+	if req.Snapshot.IsTraffic() {
+		return i18n.T(lang, "p2p.card_traffic", html.EscapeString(trafficInvoiceDesc(lang, req.Snapshot)), req.Price+curSuffix(curRUB), a.p2pReqCard(req))
 	}
 	return i18n.T(lang, "p2p.card", req.Months, req.Price+curSuffix(curRUB), a.p2pReqCard(req))
 }
@@ -821,26 +886,33 @@ func (a *App) onP2PUser(ctx context.Context, chatID int64, val string) {
 
 func (a *App) handlePhoto(ctx context.Context, m *models.Message) {
 	chatID := m.Chat.ID
-	ui := a.getUI(chatID)
-	if ui.awaitLogo != "" && chatID == a.cfg.AdminID {
-		ph := m.Photo[len(m.Photo)-1]
-		a.setWebUILogoFile(ctx, chatID, ph.FileID, int64(ph.FileSize))
-		return
-	}
-	if ui.awaitSectionBanner != "" {
-		section := ui.awaitSectionBanner
-		ui.awaitSectionBanner = ""
-		a.setSectionBannerFile(ctx, chatID, section, m.Photo[len(m.Photo)-1].FileID)
-		return
-	}
-	if ui.welcomeAwait == "img" {
-		a.setWelcomeImageFile(ctx, chatID, m.Photo[len(m.Photo)-1].FileID)
+	if !a.inPreview(chatID) && a.adminPhoto(ctx, chatID, m) {
 		return
 	}
 	if !a.awaitingReceipt(ctx, chatID) {
 		return
 	}
 	a.submitP2PReceipt(ctx, m, m.Photo[len(m.Photo)-1].FileID, false)
+}
+
+func (a *App) adminPhoto(ctx context.Context, chatID int64, m *models.Message) bool {
+	ui := a.getUI(chatID)
+	if ui.awaitLogo != "" && chatID == a.cfg.AdminID {
+		ph := m.Photo[len(m.Photo)-1]
+		a.setWebUILogoFile(ctx, chatID, ph.FileID, int64(ph.FileSize))
+		return true
+	}
+	if ui.awaitSectionBanner != "" {
+		section := ui.awaitSectionBanner
+		ui.awaitSectionBanner = ""
+		a.setSectionBannerFile(ctx, chatID, section, m.Photo[len(m.Photo)-1].FileID)
+		return true
+	}
+	if ui.welcomeAwait == "img" {
+		a.setWelcomeImageFile(ctx, chatID, m.Photo[len(m.Photo)-1].FileID)
+		return true
+	}
+	return false
 }
 
 // handleP2PDoc принимает чек об оплате, присланный файлом, а не фотографией:
@@ -970,6 +1042,10 @@ func (a *App) p2pCardText(ctx context.Context, req *model.P2PRequest, lang strin
 		return i18n.T(lang, "admin.topup_caption", a.userLabelByID(ctx, req.TelegramID),
 			req.Price+curSuffix(a.curFor(model.PayMethodP2P)), req.ID)
 	}
+	if req.Snapshot.IsTraffic() {
+		return i18n.T(lang, "admin.payment_caption_traffic", a.userLabelByID(ctx, req.TelegramID),
+			html.EscapeString(trafficInvoiceDesc(lang, req.Snapshot)), req.Price+curSuffix(a.curFor(model.PayMethodP2P)), req.ID)
+	}
 	return i18n.T(lang, "admin.payment_caption", a.userLabelByID(ctx, req.TelegramID),
 		req.Months, req.Price+curSuffix(a.curFor(model.PayMethodP2P)), req.ID)
 }
@@ -1021,7 +1097,7 @@ func (a *App) showP2PAdmin(ctx context.Context, chatID int64) {
 		{btn(i18n.T(lang, "admin.btn_open_all"), "adm:openall")},
 		{btn(i18n.T(lang, "admin.btn_cards"), "adm:cards"), btn(i18n.T(lang, "admin.btn_prices"), "adm:prices")},
 		{btn(i18n.T(lang, "admin.btn_pending"), "adm:pending")},
-		{btn(i18n.T(lang, "btn.back"), "menu:pay"), btn(i18n.T(lang, "btn.home"), "menu:home")},
+		{btn(i18n.T(lang, "btn.back"), "menu:paymethods"), btn(i18n.T(lang, "btn.home"), "menu:home")},
 	})
 }
 
@@ -1179,7 +1255,8 @@ func (a *App) adminApprovePayment(ctx context.Context, adminChat int64, arg stri
 	}
 	// Пополнение без суммы и покупка без срока — битые заявки: одобрять их
 	// нечем (покупка на 0 месяцев ушла бы в панель как продление «ни на что»).
-	if (req.IsTopUp() && req.Kopecks <= 0) || (!req.IsTopUp() && req.Months <= 0) {
+	traffic := req.Snapshot.IsTraffic() && (req.Purpose == purposeTraffic || req.Purpose == purposePack)
+	if (req.IsTopUp() && req.Kopecks <= 0) || (!req.IsTopUp() && !traffic && req.Months <= 0) {
 		a.sendHome(ctx, adminChat, i18n.T(alang, "admin.not_found"))
 		return
 	}
@@ -1205,7 +1282,14 @@ func (a *App) adminApprovePayment(ctx context.Context, adminChat int64, arg stri
 		a.sendHome(ctx, adminChat, i18n.T(alang, "admin.done"))
 		return
 	}
-	link, expireAt, err := a.finalizePurchase(ctx, req.TelegramID, req.Months, model.PayMethodP2P, amount, p2pExt(req.ID), req.Snapshot)
+	var link, expireAt string
+	var d dealDone
+	if traffic {
+		d, err = a.closeTrafficDeal(ctx, req.TelegramID, model.PayMethodP2P, amount, p2pExt(req.ID), req.Snapshot, false)
+		link, expireAt = d.link, d.expireAt
+	} else {
+		link, expireAt, err = a.finalizePurchase(ctx, req.TelegramID, req.Months, model.PayMethodP2P, amount, p2pExt(req.ID), req.Snapshot)
+	}
 	if err != nil {
 		if errors.Is(err, storage.ErrDuplicateExtID) {
 			a.sendHome(ctx, adminChat, i18n.T(alang, "admin.done"))
@@ -1223,8 +1307,20 @@ func (a *App) adminApprovePayment(ctx context.Context, adminChat int64, arg stri
 		return
 	}
 	a.cleanupP2PUser(ctx, req.TelegramID)
-	a.sendSubActive(ctx, req.TelegramID, link, expireAt)
+	switch {
+	case traffic && !d.refunded:
+		a.notifyTrafficDone(ctx, req.TelegramID, req.Snapshot, d)
+	case !traffic:
+		a.sendSubActive(ctx, req.TelegramID, link, expireAt)
+	}
 	a.sendHome(ctx, adminChat, i18n.T(alang, "admin.done"))
+}
+
+func sameTrafficDeal(open *model.PlanSnapshot, s *sale) bool {
+	if !open.IsTraffic() || !s.traffic() {
+		return false
+	}
+	return open.Code == s.planCode() && open.PackID == s.packID()
 }
 
 // adminAskP2PAmount — админ исправляет сумму пополнения до одобрения.
@@ -1350,9 +1446,7 @@ func (a *App) planSnapshotLocked(months int) *model.PlanSnapshot {
 // строка — носитель снимка для всех внешних платёжек: payload провайдера мы
 // намеренно не меняем, чтобы предыдущий образ бота продолжал его понимать.
 func (a *App) pendingSnapshot(ctx context.Context, extID string) *model.PlanSnapshot {
-	a.mu.Lock()
-	st := a.store
-	a.mu.Unlock()
+	st := a.storeRef()
 	if st == nil || extID == "" {
 		return nil
 	}
@@ -1361,6 +1455,56 @@ func (a *App) pendingSnapshot(ctx context.Context, extID string) *model.PlanSnap
 		return nil
 	}
 	return p.Snapshot
+}
+
+// errOrphanPayment — счёт оплачен, а того, кому его выставляли, уже удалили.
+// Для вызывающего это конец разбора: счёт закрыт, администратор извещён,
+// повторять доставку незачем.
+var errOrphanPayment = errors.New("оплата на удалённого пользователя")
+
+const stageOrphanPaid = "orphan_paid"
+
+// orphanInvoice — оплата по счёту, выставленному пользователю, которого с тех
+// пор удалили. Выдавать нельзя: человек завёлся бы заново с подпиской, но без
+// принятых документов, допуска к тарифам и вайтлиста. Удалять счета вместе с
+// пользователем тоже нельзя: он мог оплатить уже после удаления, и тогда
+// деньги списаны, услуги нет, следов нет. Поэтому счёт закрывается, а
+// разбирается администратор.
+//
+// Проверка стоит в общей точке выдачи: оплату доносят вебхук, кнопка
+// «Проверить оплату» и сверка, и ответ у всех троих обязан быть один.
+// Пути без счёта (Stars, перевод на карту, баланс) сюда не попадают — там
+// строки счёта нет, а пользователь существует по построению.
+func (a *App) orphanInvoice(ctx context.Context, method, extID string, telegramID int64, amount string) bool {
+	st := a.storeRef()
+	if st == nil || extID == "" {
+		return false
+	}
+	p, traffic := a.invoiceAny(ctx, st, extID)
+	if p == nil {
+		return false
+	}
+	if u, err := st.GetUser(ctx, telegramID); err != nil || u != nil {
+		return false
+	}
+	resolveAny(ctx, st, p, traffic)
+	// Платёжка повторяет доставку, сверка приходит следом — администратору
+	// хватит одного сообщения. Отметка — в журнале: строка счёта к этому
+	// моменту могла быть закрыта и раньше (истёк срок сверки).
+	if logs, err := st.PayLogs(ctx, extID, 0, 0); err == nil {
+		for i := range logs {
+			if logs[i].ExtID == extID && logs[i].Stage == stageOrphanPaid {
+				return true
+			}
+		}
+	}
+	a.payLog(ctx, method, extID, telegramID, stageOrphanPaid,
+		"оплата пришла на удалённого пользователя: %s, purpose=%s", amount, p.Purpose)
+	alang := a.lang(a.cfg.AdminID)
+	a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "admin.orphan_payment",
+		escapeName(method), escapeName(extID), escapeName(amount), telegramID))
+	a.log.Warn("оплата на удалённого пользователя", "method", method, "ext_id", extID)
+	return true
 }
 
 // finalizePurchase выдаёт или продлевает подписку по оплаченному счёту. snap —
@@ -1375,11 +1519,42 @@ func (a *App) finalizePurchase(ctx context.Context, telegramID int64, months int
 // провайдера. Он ложится в запись платежа и датирует чек; нулевой — провайдер
 // его не сообщил, и чек датируется моментом принятия платежа.
 func (a *App) finalizePurchaseAt(ctx context.Context, telegramID int64, months int, method, amount, extID string, snap *model.PlanSnapshot, capturedAt time.Time) (string, string, error) {
+	d, err := a.closeDealAt(ctx, telegramID, months, method, amount, extID, snap, false, capturedAt)
+	return d.link, d.expireAt, err
+}
+
+// dealDone — итог сделки для вызывающего.
+type dealDone struct {
+	link, expireAt string
+	applied        *model.PlanSnapshot
+	// autoPayMoved — включённое автосписание перешло на тариф этой сделки.
+	autoPayMoved bool
+	refunded     bool
+	// manual — стоимость невыданного пакета на баланс не вернулась.
+	manual bool
+}
+
+// closeDeal — сделка целиком: ядро выдачи и шаги после него, общие для
+// покупки и выдачи администратором. grant — выдача: гейты доступности тарифа
+// не проверяются (тариф выбрал администратор), остальное — как у покупки.
+func (a *App) closeDeal(ctx context.Context, telegramID int64, months int, method, amount, extID string, snap *model.PlanSnapshot, grant bool) (dealDone, error) {
+	return a.closeDealAt(ctx, telegramID, months, method, amount, extID, snap, grant, time.Time{})
+}
+
+func (a *App) closeDealAt(ctx context.Context, telegramID int64, months int, method, amount, extID string, snap *model.PlanSnapshot, grant bool, capturedAt time.Time) (dealDone, error) {
+	var d dealDone
+	if a.orphanInvoice(ctx, method, extID, telegramID, amount) {
+		return d, errOrphanPayment
+	}
 	// Доступность тарифа оценивается по состоянию ДО покупки: после неё
 	// человек уже «платил» и уже «на этом тарифе», и гейты «только новым» /
 	// «только действующим» задним числом всегда сходились бы.
-	breach := a.planGateBreach(ctx, telegramID, snapCodeOr(snap, model.PlanCodeBase))
-	link, expireAt, applied, err := a.finalizePurchaseCore(ctx, telegramID, months, method, amount, extID, snap, capturedAt)
+	breach := ""
+	if !grant {
+		breach = a.planGateBreach(ctx, telegramID, snapCodeOr(snap, model.PlanCodeBase))
+	}
+	link, expireAt, applied, err := a.finalizePurchaseCore(ctx, telegramID, months, method, amount, extID, snap, grant, capturedAt)
+	d.link, d.expireAt, d.applied = link, expireAt, applied
 	if err == nil {
 		// Чек — после ядра, вне его шардового замка: столбление — запись в
 		// базу, а сам поход в ФНС issueReceipt уводит в фон.
@@ -1398,19 +1573,75 @@ func (a *App) finalizePurchaseAt(ctx context.Context, telegramID int64, months i
 		if method == model.PayMethodTribute {
 			a.autoPayYield(ctx, telegramID, method, applied)
 		} else {
-			a.autoPayFollowPurchase(ctx, telegramID, applied)
+			d.autoPayMoved = a.autoPayFollowPurchase(ctx, telegramID, applied)
 		}
 		// Третья точка гейта доступности: счёт оплачен, а тариф к этому моменту
 		// стал покупателю недоступен. Подписка уже выдана по снимку (решение
 		// владельца: деньги приняты — клиент получает то, за что платил), админ
 		// узнаёт и разбирается. Вызов ПОСЛЕ ядра — по той же причине, что и
 		// доп-подписка: чтения базы и поход в Telegram под замком не живут.
-		a.notifyPlanGateBreach(ctx, telegramID, applied, breach)
+		if !grant {
+			a.notifyPlanGateBreach(ctx, telegramID, applied, breach)
+		}
 	}
-	return link, expireAt, err
+	return d, err
 }
 
-func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months int, method, amount, extID string, snap *model.PlanSnapshot, capturedAt time.Time) (string, string, *model.PlanSnapshot, error) {
+func (a *App) lockDeal(ctx context.Context, telegramID int64, method, extID string) (unlock func(), dup bool) {
+	var ext *sync.Mutex
+	if extID != "" {
+		ext = &a.finalizeLk[extLockIndex(extID)]
+		ext.Lock()
+		if a.store != nil {
+			if done, _ := a.store.PaymentByExtID(ctx, extID); done {
+				ext.Unlock()
+				a.payLog(ctx, method, extID, telegramID, "duplicate", "платёж уже финализирован — пропуск")
+				return func() {}, true
+			}
+		}
+	}
+	ulk := &a.finalizeUserLk[extLockIndex(strconv.FormatInt(telegramID, 10))]
+	ulk.Lock()
+	return func() {
+		ulk.Unlock()
+		if ext != nil {
+			ext.Unlock()
+		}
+	}, false
+}
+
+// recordDeal пишет платёж — барьер идемпотентности. Не записался после выдачи:
+// счёт гасится, иначе сверка выдавала бы снова каждые две минуты.
+func (a *App) recordDeal(ctx context.Context, p *model.Payment, given string) error {
+	if a.store == nil {
+		return nil
+	}
+	err := a.store.AddPayment(ctx, p)
+	for i := 0; i < 2 && err != nil && !errors.Is(err, storage.ErrDuplicateExtID); i++ {
+		time.Sleep(200 * time.Millisecond)
+		err = a.store.AddPayment(ctx, p)
+	}
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, storage.ErrDuplicateExtID) && p.ExtID != "" {
+		a.payLog(ctx, p.Method, p.ExtID, p.TelegramID, "duplicate", "платёж с этим ext_id уже записан")
+		return err
+	}
+	a.payLog(ctx, p.Method, p.ExtID, p.TelegramID, "error", "%s, но платёж не записался (идемпотентность нарушена): %v", given, err)
+	a.log.Error("add payment failed after retries", "err", err, "ext", p.ExtID)
+	if p.ExtID != "" {
+		a.resolveExt(ctx, a.store, p.ExtID)
+	}
+	alang := a.lang(a.cfg.AdminID)
+	a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "admin.payment_unrecorded", methodLabel(p.Method), p.ExtID, a.userLabelByID(ctx, p.TelegramID), p.Amount))
+	return nil
+}
+
+// finalizePurchaseCore — ядро выдачи по сделке. grant — подписку выдаёт
+// администратор без оплаты: та же выдача, зачёт и снимок, но без начислений
+// рефереру, без чека и без чужого выбора срока.
+func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months int, method, amount, extID string, snap *model.PlanSnapshot, grant bool, capturedAt time.Time) (string, string, *model.PlanSnapshot, error) {
 	// Serialize duplicate deliveries of the same payment and bail before we touch
 	// the panel if it's already been finalized (without this two concurrent
 	// deliveries would both pass the check and race to the AddPayment barrier).
@@ -1420,23 +1651,14 @@ func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months
 	if a.holdRestoredPayment(ctx, method, "", months, amount, telegramID, extID) {
 		return "", "", nil, a.restoreHeldErr(telegramID)
 	}
-	if extID != "" {
-		lk := &a.finalizeLk[extLockIndex(extID)]
-		lk.Lock()
-		defer lk.Unlock()
-		if a.store != nil {
-			if done, _ := a.store.PaymentByExtID(ctx, extID); done {
-				a.payLog(ctx, method, extID, telegramID, "duplicate", "платёж уже финализирован — пропуск")
-				return "", "", nil, storage.ErrDuplicateExtID
-			}
-		}
-	}
 	// Пер-пользовательская сериализация (строго ПОСЛЕ шардов ext_id): два
 	// разных платежа одного человека, финализируясь параллельно, считали бы
 	// зачёт остатка от одного снимка — и конвертировали бы его дважды.
-	ulk := &a.finalizeUserLk[extLockIndex(strconv.FormatInt(telegramID, 10))]
-	ulk.Lock()
-	defer ulk.Unlock()
+	unlock, dup := a.lockDeal(ctx, telegramID, method, extID)
+	if dup {
+		return "", "", nil, storage.ErrDuplicateExtID
+	}
+	defer unlock()
 	a.mu.Lock()
 	panel := a.panel
 	if snap == nil {
@@ -1494,6 +1716,8 @@ func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months
 		}
 	}
 	extraDays := switchCredit(prevSnap, prevExpire, snap)
+	snap.SwitchDays = extraDays
+	limits.FromNow = prevSnap.IsTraffic()
 	if extraDays != 0 {
 		a.payLog(ctx, method, extID, telegramID, "switch_credit", "plan=%s days=%+d", snap.Code, extraDays)
 	}
@@ -1534,6 +1758,9 @@ func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months
 		_ = a.store.SetUserSnapshot(ctx, telegramID, snap)
 	}
 	a.payLog(ctx, method, extID, telegramID, "done", "подписка выдана, ссылка отправляется")
+	if grant {
+		return link, expireAt, snap, nil
+	}
 	// Выбор срока отработал — убираем его, иначе кнопка способа оплаты на
 	// старом экране продаст тот же срок ещё раз, минуя витрину.
 	a.forgetBuyIntentFor(ctx, telegramID, months)
@@ -1623,13 +1850,17 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		req.DecidedAt = time.Now().UTC().Format(time.RFC3339)
 		_ = a.store.UpdateP2PRequest(ctx, req)
 		a.payLog(ctx, model.PayMethodP2P, p2pExt(req.ID), req.TelegramID, "rejected", "%s", text)
-		_ = a.store.AddPayment(ctx, &model.Payment{
+		rejected := &model.Payment{
 			TelegramID: req.TelegramID, Method: model.PayMethodP2P, Months: req.Months,
 			Amount: req.Price + curSuffix(a.curFor(model.PayMethodP2P)), Status: model.PaymentRejected, Comment: text,
-		})
+		}
+		if req.Snapshot.IsTraffic() {
+			rejected.Snapshot = req.Snapshot
+		}
+		_ = a.store.AddPayment(ctx, rejected)
 		a.cleanupP2PUser(ctx, req.TelegramID)
 		if hasChat(req.TelegramID) {
-			a.notify(ctx, req.TelegramID, i18n.T(a.lang(req.TelegramID), "p2p.user_paid_rejected", html_(text)))
+			a.notify(ctx, req.TelegramID, i18n.T(a.lang(req.TelegramID), "p2p.user_paid_rejected", html.EscapeString(text)))
 		}
 		a.sendHome(ctx, chatID, i18n.T(lang, "admin.done"))
 		return
@@ -1646,6 +1877,10 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		a.applyPlanText(ctx, chatID, ui.adminInput, text)
 	case "plan_addsub_gb":
 		a.applyPlanAddSubGB(ctx, chatID, text)
+	case "plan_t_price", "plan_t_stars", "plan_t_gb", "plan_t_refgb":
+		a.applyTrafficInput(ctx, chatID, ui.adminInput, text)
+	case "plan_pk_add", "plan_pk_gb", "plan_pk_price", "plan_pk_stars":
+		a.applyPackInput(ctx, chatID, ui.adminInput, text)
 	case "plan_access":
 		a.applyPlanAccessInput(ctx, chatID, text)
 	case "cards":
@@ -1680,8 +1915,8 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		ui.priceMonths = 0
 		ui.planCode = ""
 		// Строгий разбор: раньше «100 ⭐» молча превращалось в 0 и стирало цену.
-		v, err := strconv.Atoi(strings.TrimSpace(text))
-		if err != nil || v < 0 {
+		v, ok := parseStars(text)
+		if !ok {
 			a.sendPayKB(ctx, chatID, i18n.T(a.lang(chatID), "stars.bad_price", text),
 				[][]models.InlineKeyboardButton{navBack(a.lang(chatID), "menu:stars")})
 			return
@@ -1888,6 +2123,8 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		a.setContact(ctx, chatID, "group", text)
 	case "ctc_support":
 		a.setContact(ctx, chatID, "support", text)
+	case "mbt_new_text", "mbt_new_url", "mbt_text", "mbt_url":
+		a.applyMenuButtonInput(ctx, chatID, ui.adminInput, text)
 	case "leg_terms_text":
 		a.setLegalDoc(ctx, chatID, model.LegalTerms, "text", text)
 	case "leg_terms_url":
@@ -1902,12 +2139,34 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		ui.adminInput = ""
 		ui.priceMonths = 0
 		ui.planCode = ""
-		gb, _ := strconv.Atoi(strings.TrimSpace(text))
-		if err := a.setPlanTraffic(ctx, code, mo, gb); err != nil {
+		var err error
+		if v := strings.TrimSpace(text); v == "-" {
+			err = a.inheritPlanTraffic(ctx, code, mo)
+		} else {
+			gb, _ := strconv.Atoi(v)
+			err = a.setPlanTraffic(ctx, code, mo, gb)
+		}
+		if err != nil {
 			a.planInputFailed(ctx, chatID, err)
 			return
 		}
 		a.afterPlanPriceEdit(ctx, chatID, code, mo)
+	case "plan_traffic_gb":
+		code := ui.planCode
+		ui.adminInput = ""
+		ui.planCode = ""
+		gb, ok := parseGBOrZero(text)
+		if !ok {
+			lang := a.lang(chatID)
+			a.sendPayKB(ctx, chatID, i18n.T(lang, "plans.plan_gb_invalid"),
+				[][]models.InlineKeyboardButton{navBack(lang, "pln:str:"+code)})
+			return
+		}
+		if err := a.setPlanTrafficGB(ctx, code, gb); err != nil {
+			a.planInputFailed(ctx, chatID, err)
+			return
+		}
+		a.showPlanStrategy(ctx, chatID, code)
 	case "device_limit":
 		code := ui.planCode
 		ui.adminInput = ""
@@ -1966,6 +2225,10 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		ui.adminInput = ""
 		ui.linkUID = 0
 		a.adminLinkPanel(ctx, chatID, uid, text)
+	case "grant_days":
+		a.applyGrantDays(ctx, chatID, text)
+	case "pay_user":
+		a.applyPayUserSearch(ctx, chatID, text)
 	case "user_find":
 		a.applyUserSearch(ctx, chatID, text)
 	case "wl_add":
@@ -2115,13 +2378,13 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		n, _ := strconv.Atoi(strings.TrimSpace(text))
 		a.setTrialResetPct(n)
 		_ = a.saveBotConfig(ctx)
-		a.showTrialAdmin(ctx, chatID)
+		a.showTrialRules(ctx, chatID)
 	case "trial_reset_max":
 		ui.adminInput = ""
 		n, _ := strconv.Atoi(strings.TrimSpace(text))
 		a.setTrialResetMax(n)
 		_ = a.saveBotConfig(ctx)
-		a.showTrialAdmin(ctx, chatID)
+		a.showTrialRules(ctx, chatID)
 	case "addsub_gb":
 		ui.adminInput = ""
 		n, _ := strconv.Atoi(strings.TrimSpace(text))

@@ -48,14 +48,20 @@ func (a *App) grantPerpetual(ctx context.Context, chatID int64) error {
 	defer apLk.Unlock()
 	ulk := &a.finalizeUserLk[extLockIndex(strconv.FormatInt(chatID, 10))]
 	ulk.Lock()
+	defer ulk.Unlock()
 	_, expireAt, err := panel.GrantPerpetual(ctx, chatID, perpetualUntil.Format(time.RFC3339), limits)
-	ulk.Unlock()
 	if err != nil {
 		return err
 	}
 	a.invalidateSubCache(chatID)
 	if a.store == nil {
 		return nil
+	}
+	// Иначе снимок трафик-тарифа оставит покупку пакетов после выдачи безлимита.
+	if a.userSnapshot(ctx, chatID).IsTraffic() {
+		if err := a.store.SetUserSnapshot(ctx, chatID, nil); err != nil {
+			return err
+		}
 	}
 	if expireAt == "" {
 		expireAt = perpetualUntil.Format(time.RFC3339)
