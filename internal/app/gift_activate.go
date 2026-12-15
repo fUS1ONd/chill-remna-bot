@@ -24,6 +24,7 @@ const (
 	giftDeviceLimit     = 2
 	giftTrafficStrategy = "NO_RESET"
 	giftTrafficBytes    = int64(256) << 30
+	giftFinalizeTimeout = 10 * time.Second
 )
 
 // Исходы общей операции активации подарка сверх состояний подарка и проверки
@@ -56,14 +57,13 @@ func (a *App) giftDisplayStatus(ctx context.Context, inv *model.Invite) string {
 	if inv == nil {
 		return model.GiftStatusInvalid
 	}
-	st := inv.GiftStatus(a.serverNow())
-	if st == model.GiftStatusAvailable && a.store != nil {
+	if a.store != nil {
 		if att, err := a.store.GiftAttempt(ctx, inv.Code); err == nil && att != nil &&
 			(att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
 			return model.GiftStatusChecking
 		}
 	}
-	return st
+	return inv.GiftStatus(a.serverNow())
 }
 
 // giftActivatedExpire — срок уже выданной подарочной подписки: из сохранённой
@@ -110,6 +110,13 @@ func (a *App) lockGiftAccounts(ids []int64) func() {
 	}
 }
 
+// giftFinalizeContext — контекст для финализирующих записей в БД: отмена
+// запроса пользователя или таймаут панели не должны оставлять попытку
+// незавершённой или подарок неосвобождённым.
+func giftFinalizeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), giftFinalizeTimeout)
+}
+
 // ActivateGift — общая операция активации подарка для Telegram и будущей
 // веб-активации: повторно проверяет срок, права и историю, до запроса в
 // панель атомарно резервирует попытку по подарку и аккаунту, выдаёт ровно
@@ -138,6 +145,27 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 		return GiftActivationResult{Outcome: model.GiftStatusInvalid}
 	}
 	deadline := formatGiftDeadline(inv.ExpiresAt)
+	// Незавершённая попытка важнее срока: если активация уже началась до
+	// expires_at и ответ потерялся, после срока человек должен видеть
+	// ожидание сверки, а не «срок истёк».
+	earlyAttempt, err := a.store.GiftAttempt(ctx, code)
+	if err != nil {
+		a.log.Warn("подарок: чтение попытки", "err", err)
+		return GiftActivationResult{Outcome: GiftCheckRetry, Deadline: deadline}
+	}
+	if earlyAttempt != nil {
+		if earlyAttempt.State == model.GiftAttemptActivated {
+			if earlyAttempt.TelegramID == tgID && tgID != 0 {
+				exp := earlyAttempt.PlannedExpire
+				if exp == "" {
+					exp = a.giftActivatedExpire(ctx, code, inv)
+				}
+				return GiftActivationResult{Outcome: GiftOutcomeAlreadyOwn, Deadline: deadline, ExpireAt: exp}
+			}
+			return GiftActivationResult{Outcome: model.GiftStatusActivated, Deadline: deadline}
+		}
+		return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
+	}
 	status := inv.GiftStatus(now)
 	if status == model.GiftStatusActivated {
 		if inv.GiftRecipient == tgID && tgID != 0 {
@@ -215,6 +243,10 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 		return GiftActivationResult{Outcome: GiftOutcomeSquadUnavailable, Deadline: deadline}
 	}
 
+	// Время успешной выдачи фиксируется непосредственно перед резервированием:
+	// пока захватывались замки и читался список сквадов, граница срока могла
+	// наступить.
+	now = a.serverNow().UTC().Truncate(time.Second)
 	expireAt := now.Add(giftDuration).Format(time.RFC3339)
 	reserved, err := a.store.ReserveGiftAttempt(ctx, code, tgID, now, expireAt)
 	if err != nil {
@@ -230,11 +262,11 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 		return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 	case storage.GiftReserveActivated:
 		if reserved.Invite != nil && reserved.Invite.GiftRecipient == tgID {
-			exp := a.giftActivatedExpire(ctx, code, reserved.Invite)
-			if exp == "" {
-				exp = expireAt
+			return GiftActivationResult{
+				Outcome:  GiftOutcomeAlreadyOwn,
+				Deadline: deadline,
+				ExpireAt: a.giftActivatedExpire(ctx, code, reserved.Invite),
 			}
-			return GiftActivationResult{Outcome: GiftOutcomeAlreadyOwn, Deadline: deadline, ExpireAt: exp}
 		}
 		return GiftActivationResult{Outcome: model.GiftStatusActivated, Deadline: deadline}
 	case storage.GiftReserveExpired:
@@ -270,8 +302,11 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 			return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 		}
 		a.log.Warn("подарок: панель отказала до записи", "tg_id", tgID, "err", grantErr)
-		if err := a.store.ReleaseGiftAttempt(ctx, code, tgID); err != nil {
-			a.log.Warn("подарок: резервирование не снято", "tg_id", tgID, "err", err)
+		dbCtx, cancel := giftFinalizeContext(ctx)
+		releaseErr := a.store.ReleaseGiftAttempt(dbCtx, code, tgID)
+		cancel()
+		if releaseErr != nil {
+			a.log.Warn("подарок: резервирование не снято", "tg_id", tgID, "err", releaseErr)
 			a.markGiftAttemptUncertain(ctx, code, tgID, now)
 			return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 		}
@@ -290,8 +325,11 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 		return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 	}
 
-	if _, err := a.store.CompleteGiftActivation(ctx, code, tgID, now.Format(time.RFC3339), expireAt); err != nil {
-		a.log.Error("подарок: выдача в панели не зафиксирована", "tg_id", tgID, "err", err)
+	dbCtx, cancel := giftFinalizeContext(ctx)
+	_, completeErr := a.store.CompleteGiftActivation(dbCtx, code, tgID, now.Format(time.RFC3339), expireAt)
+	cancel()
+	if completeErr != nil {
+		a.log.Error("подарок: выдача в панели не зафиксирована", "tg_id", tgID, "err", completeErr)
 		a.markGiftAttemptUncertain(ctx, code, tgID, now)
 		return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 	}
@@ -399,7 +437,9 @@ func (a *App) giftHasAddSub(ctx context.Context, panel *remnawave.Client, tgID i
 }
 
 func (a *App) markGiftAttemptUncertain(ctx context.Context, code string, tgID int64, now time.Time) {
-	if err := a.store.MarkGiftAttemptUncertain(ctx, code, tgID, now.Format(time.RFC3339)); err != nil {
+	dbCtx, cancel := giftFinalizeContext(ctx)
+	defer cancel()
+	if err := a.store.MarkGiftAttemptUncertain(dbCtx, code, tgID, now.Format(time.RFC3339)); err != nil {
 		a.log.Warn("подарок: пометка сверки не записана", "tg_id", tgID, "err", err)
 	}
 }

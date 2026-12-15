@@ -62,6 +62,13 @@ func TestGiftAttemptReserveCheckingRelease(t *testing.T) {
 		if err != nil || res2.Status != GiftReserveChecking || res2.Attempt == nil || res2.Attempt.TelegramID != 910001 {
 			t.Fatalf("повтор по тому же подарку: %+v err=%v", res2, err)
 		}
+		// Активная попытка важнее истечения срока: после expires_at подарок
+		// остаётся в ожидании сверки, а не становится просроченным.
+		resAfter, err := st.ReserveGiftAttempt(ctx, "ga-reserve-one", 910001,
+			gaTime(t, "2027-02-01T00:00:00Z"), gaExpire)
+		if err != nil || resAfter.Status != GiftReserveChecking {
+			t.Fatalf("активная попытка после срока: %+v err=%v", resAfter, err)
+		}
 		// Другой подарок тому же аккаунту — занято; этот подарок остаётся
 		// свободным для другого получателя.
 		res3, err := st.ReserveGiftAttempt(ctx, "ga-reserve-two", 910001, now, gaExpire)
@@ -152,6 +159,15 @@ func TestGiftAttemptCompleteAndHistory(t *testing.T) {
 		if err != nil || att == nil || att.State != model.GiftAttemptActivated ||
 			att.ActivatedAt != gaNow || att.PlannedExpire != gaExpire {
 			t.Fatalf("попытка после успеха: %+v err=%v", att, err)
+		}
+		b := baseOf(t, st)
+		var holders int
+		if err := b.db.QueryRowContext(ctx,
+			"SELECT COUNT(*) FROM gift_attempt_accounts WHERE code = "+b.ph(1), code).Scan(&holders); err != nil {
+			t.Fatal(err)
+		}
+		if holders != 0 {
+			t.Fatalf("после успеха занятые аккаунты не очищены: %d", holders)
 		}
 		u, err := st.GetUser(ctx, 920001)
 		if err != nil || u == nil {

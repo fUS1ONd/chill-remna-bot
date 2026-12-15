@@ -51,7 +51,6 @@ func TestGiftActivate_RealStoreReservesBeforePanelAndBlocksSameGift(t *testing.T
 	}
 
 	openGiftScreenFor(t, a, fm, uid, code)
-	pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 
 	gate := make(chan struct{})
 	attemptCh := make(chan *model.GiftAttempt, 1)
@@ -68,7 +67,7 @@ func TestGiftActivate_RealStoreReservesBeforePanelAndBlocksSameGift(t *testing.T
 
 	done := make(chan struct{})
 	go func() {
-		a.handleCallback(ctx, cb(uid, cbGift+":confirm:"+code))
+		a.handleCallback(ctx, cb(uid, cbGift+":act:"+code))
 		close(done)
 	}()
 
@@ -243,6 +242,63 @@ func TestGiftActivate_RealStoreUncertainPersistsForReconcile(t *testing.T) {
 	}
 	if att2, _ := st.GiftAttempt(ctx, code); att2 == nil || att2.State != model.GiftAttemptUncertain || att2.TelegramID != uid {
 		t.Fatalf("сохранённая попытка изменилась от чужого запроса: %+v", att2)
+	}
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Отмена контекста запроса во время обращения к панели не мешает
+// финализирующим записям в БД: попытка сохраняется в ожидании сверки.
+func TestGiftActivate_RealStoreFinalizesAfterContextCancel(t *testing.T) {
+	ctx := context.Background()
+	st, err := storage.Open(model.DBSQLite, filepath.Join(t.TempDir(), "gift.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	panel := newGiftActivationPanel()
+	a, fm, _, logs := giftOpenTestApp(t)
+	a.store = st
+	client := remnawave.New(model.PanelConfig{BaseURL: panel.serve(t).URL})
+	client.SetEmailResolver(a.panelEmailFor)
+	client.SetAccountEmail(a.accountEmailFor)
+	a.mu.Lock()
+	a.panel = client
+	a.mu.Unlock()
+
+	const uid = int64(1000005831)
+	const code = "actgiftrealcancel"
+	now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return now }
+	if err := st.CreateInvite(ctx, &model.Invite{
+		Code: code, MaxUses: 1, ExpiresAt: deadline.Format(time.RFC3339),
+		CreatedAt: now.Format(time.RFC3339), Grant: model.InviteGrantGift,
+		GiftState: model.GiftStateAvailable,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reqCtx, cancel := context.WithCancel(ctx)
+	panel.setBeforeWrite(cancel)
+	openGiftScreenFor(t, a, fm, uid, code)
+	a.handleCallback(reqCtx, cb(uid, cbGift+":act:"+code))
+
+	att, err := st.GiftAttempt(ctx, code)
+	if err != nil || att == nil || att.State != model.GiftAttemptUncertain || att.TelegramID != uid {
+		t.Fatalf("попытка после отмены контекста: %+v err=%v", att, err)
+	}
+	if inv, _ := st.GetInvite(ctx, code); inv == nil || inv.GiftState == model.GiftStateActivated || inv.GiftRecipient != 0 {
+		t.Fatalf("отмена контекста преждевременно активировала подарок: %+v", inv)
+	}
+	if u, _ := st.GetUser(ctx, uid); u != nil && (u.Whitelisted || u.SubExpireAt != "") {
+		t.Fatalf("отмена контекста выдала Доступ: %+v", u)
+	}
+	if dto := a.GiftPreview(ctx, code); dto.State != model.GiftStatusChecking {
+		t.Fatalf("предпросмотр после отмены контекста: %+v, ждали checking", dto)
 	}
 	if strings.Contains(logs.String(), code) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())

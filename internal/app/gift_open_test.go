@@ -118,8 +118,8 @@ func TestGiftOpen_MockupTelegramAndNoPrematureSpend(t *testing.T) {
 		t.Fatal("повторное открытие выдало Доступ")
 	}
 
-	// Кнопка «🎁 Активировать» запускает проверку допуска: подходящему
-	// новичку показываются условия и срок, ничего не списывая.
+	// Кнопка «🎁 Активировать» сразу запускает выдачу по образцу 05. При
+	// недоступном наборе сквадов выдачи нет, подарок и Доступ не меняются.
 	panelStub := newFakeGiftPanel()
 	panel := remnawave.New(model.PanelConfig{BaseURL: panelStub.serve(t).URL})
 	panel.SetEmailResolver(a.panelEmailFor)
@@ -143,13 +143,13 @@ func TestGiftOpen_MockupTelegramAndNoPrematureSpend(t *testing.T) {
 	a.handleCallback(ctx, cb(recipient, activateData))
 	answers := strings.Join(fm.texts[before:], "\n")
 	for _, want := range []string{
-		"🎁 30 дней VPN в подарок",
-		"256 ГБ на два устройства. Без карты и автосписаний. Обход белых списков не входит.",
-		"Подарок доступен, если у вас ещё не было подписки или пробного периода. Он заменяет обычный пробный период.",
-		"Активировать до 14 января 2027, 18:00 МСК. 30 дней начнутся после активации.",
+		"Активируем подарок…",
+		"Настраиваем VPN для вас.",
+		"Обычные серверы временно недоступны",
+		"Подарок не использован. Попробуйте позже по той же ссылке.",
 	} {
 		if !strings.Contains(answers, want) {
-			t.Fatalf("проверка допуска: нет %q:\n%s", want, answers)
+			t.Fatalf("активация без нужного сквада: нет %q:\n%s", want, answers)
 		}
 	}
 	if inv, _ := fs.GetInvite(ctx, "giftcode"); inv == nil || inv.Used != 0 {

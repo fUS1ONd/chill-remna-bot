@@ -100,6 +100,19 @@ func (b *base) ReserveGiftAttempt(ctx context.Context, code string, tgID int64, 
 		res.Status = GiftReserveInvalid
 		return res, nil
 	}
+	// Активная попытка проверяется раньше срока и отзыва: она могла начаться
+	// до expires_at, и после его наступления исход всё ещё ждёт сверки.
+	if att, err := b.giftAttemptQ(ctx, tx, code); err != nil {
+		return res, err
+	} else if att != nil {
+		res.Attempt = att
+		if att.State == model.GiftAttemptActivated {
+			res.Status = GiftReserveActivated
+		} else {
+			res.Status = GiftReserveChecking
+		}
+		return res, nil
+	}
 	switch inv.GiftStatus(now) {
 	case model.GiftStatusAvailable:
 	case model.GiftStatusRevoked:
@@ -116,42 +129,10 @@ func (b *base) ReserveGiftAttempt(ctx context.Context, code string, tgID int64, 
 		return res, nil
 	}
 
-	if att, err := b.giftAttemptQ(ctx, tx, code); err != nil {
-		return res, err
-	} else if att != nil {
-		res.Attempt = att
-		switch att.State {
-		case model.GiftAttemptActivated:
-			res.Status = GiftReserveActivated
-		default:
-			res.Status = GiftReserveChecking
-		}
-		return res, nil
-	}
-
 	ids, err := b.giftLinkedAccountsQ(ctx, tx, tgID)
 	if err != nil {
 		return res, err
 	}
-	// Локальная история проверяется до занятия аккаунта: отказ по истории не
-	// должен ничего блокировать даже на время транзакции.
-	hist, err := b.giftHistoryQ(ctx, tx, tgID)
-	if err != nil {
-		return res, err
-	}
-	if hist.Blocked {
-		res.Status = GiftReserveBlocked
-		return res, nil
-	}
-	if hist.Subscribed || hist.GiftUsed {
-		res.Status = GiftReserveSubscribed
-		return res, nil
-	}
-	if hist.TrialUsed {
-		res.Status = GiftReserveTrial
-		return res, nil
-	}
-
 	sortedIDs := append([]int64(nil), ids...)
 	for i := 1; i < len(sortedIDs); i++ {
 		for j := i; j > 0 && sortedIDs[j] < sortedIDs[j-1]; j-- {
@@ -174,6 +155,25 @@ func (b *base) ReserveGiftAttempt(ctx context.Context, code string, tgID int64, 
 			}
 			return res, err
 		}
+	}
+	// История читается после захвата строк-держателей: успешная выдача
+	// очищает их в той же транзакции, что и пишет историю, поэтому
+	// параллельная попытка дождётся коммита и увидит готовую историю.
+	hist, err := b.giftHistoryQ(ctx, tx, tgID)
+	if err != nil {
+		return res, err
+	}
+	if hist.Blocked {
+		res.Status = GiftReserveBlocked
+		return res, nil
+	}
+	if hist.Subscribed || hist.GiftUsed {
+		res.Status = GiftReserveSubscribed
+		return res, nil
+	}
+	if hist.TrialUsed {
+		res.Status = GiftReserveTrial
+		return res, nil
 	}
 
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
@@ -346,6 +346,13 @@ func (b *base) CompleteGiftActivation(ctx context.Context, code string, tgID int
 		"UPDATE gift_attempts SET state = "+b.ph(1)+", activated_at = "+b.ph(2)+", planned_expire = "+b.ph(3)+
 			", updated_at = "+b.ph(4)+" WHERE code = "+b.ph(5)+" AND tg_id = "+b.ph(6),
 		model.GiftAttemptActivated, activatedAt, expireAt, activatedAt, code, tgID); err != nil {
+		return nil, err
+	}
+	// Успешная выдача снимает занятость аккаунтов: история подарка уже
+	// записана в этой же транзакции, а временные держатели больше не нужны.
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM gift_attempt_accounts WHERE code = "+b.ph(1), code); err != nil {
 		return nil, err
 	}
 	// Строка пользователя могла ещё не существовать (новичок или аккаунт по

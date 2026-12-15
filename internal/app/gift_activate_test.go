@@ -450,7 +450,6 @@ func giftActivateTestApp(t *testing.T, panel *giftActivationPanel) (*App, *fakeM
 func pressGiftActivate(t *testing.T, a *App, fm *fakeMsg, uid int64, code string) string {
 	t.Helper()
 	openGiftScreenFor(t, a, fm, uid, code)
-	pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 	return pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 }
 
@@ -478,20 +477,21 @@ func TestGiftActivate_SuccessMockupAndComposition(t *testing.T) {
 	a.now = func() time.Time { return now }
 	createGift(t, fs, code, deadline, nil)
 
-	// Открытие ссылки и первое «Активировать» — только условия и проверка,
-	// без выдачи и без обращения к записи в панель.
-	openGiftScreenFor(t, a, fm, uid, code)
-	requireGiftScreenText(t, fm.joined(), "🎁 30 дней VPN в подарок", "256 ГБ на два устройства")
-	first := pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
-	requireGiftScreenText(t, first, "🎁 30 дней VPN в подарок", formatGiftTestDeadline(deadline))
+	// Открытие ссылки показывает условия и ничего не списывает и не пишет
+	// в панель. Одно нажатие «Активировать» сразу запускает выдачу.
+	opened := openGiftScreenFor(t, a, fm, uid, code)
+	requireGiftScreenText(t, opened, "🎁 30 дней VPN в подарок", "256 ГБ на два устройства", formatGiftTestDeadline(deadline))
 	if attempts, writes, _, _ := panel.snapshot(); attempts != 0 || writes != 0 {
-		t.Fatalf("до подтверждения панель получила запись: попыток %d, записей %d", attempts, writes)
+		t.Fatalf("до нажатия «Активировать» панель получила запись: попыток %d, записей %d", attempts, writes)
 	}
 	assertGiftNotConsumed(t, fs, code)
 	assertGiftNoAccessGranted(t, a, fs, uid)
 
-	// Подтверждение: ожидание выдачи, успех с датой и кнопкой подключения.
+	// Нажатие «Активировать»: ожидание выдачи, успех с датой и подключением.
 	got := pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
+	if strings.Contains(got, "🎁 30 дней VPN в подарок") {
+		t.Fatalf("нажатие «Активировать» снова показало дублирующий экран условий:\n%s", got)
+	}
 	requireGiftScreenText(t, got,
 		"Активируем подарок…",
 		"Настраиваем VPN для вас.",
@@ -643,7 +643,6 @@ func TestGiftActivate_Full30DaysBoundaryAndMonthCrossing(t *testing.T) {
 		createGift(t, fs, code, deadline, nil)
 
 		openGiftScreenFor(t, a, fm, uid, code)
-		pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 		now = deadline
 		got := pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 		requireGiftScreenText(t, got, "Срок активации истёк",
@@ -1023,9 +1022,8 @@ func TestGiftActivate_ConfirmRechecksHistory(t *testing.T) {
 	createGift(t, fs, code, deadline, nil)
 
 	openGiftScreenFor(t, a, fm, uid, code)
-	pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 
-	// Между условиями и подтверждением появился прошлый триал.
+	// Между показом условий и нажатием «Активировать» появился прошлый триал.
 	if err := fs.UpsertUser(ctx, uid); err != nil {
 		t.Fatal(err)
 	}
@@ -1078,6 +1076,195 @@ func TestGiftActivate_ExistingAddSubIsNotSuccess(t *testing.T) {
 	}
 	if a.accessGranted(ctx, uid) {
 		t.Fatal("при наличии доп-подписки выдан Доступ")
+	}
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Неясный исход остаётся ожиданием сверки и после истечения срока
+// активации: подарок не превращается в просроченный, другой получатель не
+// забирает его, повторного начисления нет.
+func TestGiftActivate_UncertainSurvivesExpiry(t *testing.T) {
+	panel := newGiftActivationPanel()
+	panel.setWriteMode("drop")
+	a, fm, fs, logs := giftActivateTestApp(t, panel)
+	ctx := context.Background()
+	const uid = int64(1000005901)
+	const other = int64(1000005902)
+	const code = "actgiftuncertainexp"
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return now }
+	createGift(t, fs, code, deadline, nil)
+
+	got := pressGiftActivate(t, a, fm, uid, code)
+	requireGiftScreenText(t, got, "Проверяем активацию")
+	if att, _ := fs.GiftAttempt(ctx, code); att == nil || att.State != model.GiftAttemptUncertain {
+		t.Fatalf("попытка после потери ответа: %+v", att)
+	}
+
+	// Срок активации прошёл — исход всё ещё не установлен.
+	now = deadline.Add(time.Hour)
+	if dto := a.GiftPreview(ctx, code); dto.State != model.GiftStatusChecking {
+		t.Fatalf("предпросмотр после срока при сверке: %+v, ждали checking", dto)
+	}
+	again := openGiftScreenFor(t, a, fm, uid, code)
+	requireGiftScreenText(t, again, "Проверяем активацию",
+		"Ответ задерживается. Проверьте статус через пару минут.")
+	if strings.Contains(again, "Срок активации истёк") {
+		t.Fatalf("после срока показано истечение вместо сверки:\n%s", again)
+	}
+	if !containsString(giftKeyboardLabels(fm.lastKB), "Проверить статус") {
+		t.Fatalf("после срока нет кнопки проверки статуса: %v", fm.lastKB)
+	}
+	foreign := openGiftScreenFor(t, a, fm, other, code)
+	requireGiftScreenText(t, foreign, "Проверяем активацию")
+	if strings.Contains(foreign, "Срок активации истёк") {
+		t.Fatalf("другому после срока показано истечение вместо сверки:\n%s", foreign)
+	}
+	// Прямое нажатие старой кнопки после срока тоже показывает сверку, а не
+	// истечение и не выдаёт вторую подписку.
+	before := len(fm.texts)
+	a.handleCallback(ctx, cb(other, cbGift+":act:"+code))
+	reply := strings.Join(fm.texts[before:], "\n")
+	requireGiftScreenText(t, reply, "Проверяем активацию")
+	if strings.Contains(reply, "Срок активации истёк") {
+		t.Fatalf("после срока повторный callback показал истечение:\n%s", reply)
+	}
+	if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
+		t.Fatalf("после срока сверка изменила панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+	}
+	if a.accessGranted(ctx, other) {
+		t.Fatal("после срока другой получил Доступ")
+	}
+	// Повторная проверка допуска (gift:retry) после срока тоже показывает
+	// ожидание сверки, а не истечение.
+	before = len(fm.texts)
+	a.handleCallback(ctx, cb(other, cbGift+":retry:"+code))
+	retryReply := strings.Join(fm.texts[before:], "\n")
+	requireGiftScreenText(t, retryReply, "Проверяем аккаунт…", "Проверяем активацию")
+	if strings.Contains(retryReply, "Срок активации истёк") {
+		t.Fatalf("повторная проверка после срока показала истечение:\n%s", retryReply)
+	}
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Пользователь с существующим Доступом, но без истории подписок, успешно
+// активирует подарок; Доступ сохраняется, подписка выдаётся однократно.
+func TestGiftActivate_ExistingAccessWithoutHistory(t *testing.T) {
+	panel := newGiftActivationPanel()
+	a, fm, fs, logs := giftActivateTestApp(t, panel)
+	ctx := context.Background()
+	const uid = int64(1000005951)
+	const code = "actgiftaccessonly"
+	now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return now }
+	if err := fs.UpsertUser(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetWhitelisted(ctx, uid, true); err != nil {
+		t.Fatal(err)
+	}
+	createGift(t, fs, code, deadline, nil)
+
+	got := pressGiftActivate(t, a, fm, uid, code)
+	requireGiftScreenText(t, got, "Активируем подарок…", "Настраиваем VPN для вас.", "🎁 Подарок активирован")
+	u, _ := fs.GetUser(ctx, uid)
+	if u == nil || !u.Whitelisted || u.SubExpireAt == "" || u.TrialUsedAt == "" {
+		t.Fatalf("пользователь с существующим Доступом после подарка: %+v", u)
+	}
+	inv, _ := fs.GetInvite(ctx, code)
+	if inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != uid {
+		t.Fatalf("подарок после активации существующим пользователем: %+v", inv)
+	}
+	pu := panel.userByTelegram(uid)
+	if pu == nil || len(pu.Squads) != 1 || pu.Squads[0] != acUsersSquadUUID {
+		t.Fatalf("подписка в панели: %+v", pu)
+	}
+	if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
+		t.Fatalf("запись в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+	}
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Callback перехода к подписке не обходит проверку Доступа: человек без
+// Доступа или заблокированный получает обычный отказ.
+func TestGiftSub_RespectsAccessGate(t *testing.T) {
+	panel := newGiftActivationPanel()
+	a, fm, fs, logs := giftActivateTestApp(t, panel)
+	ctx := context.Background()
+	const uid = int64(1000005971)
+	const noAccess = int64(1000005972)
+	const blocked = int64(1000005973)
+	now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return now }
+	createGift(t, fs, "actgiftsubgate", deadline, nil)
+	got := pressGiftActivate(t, a, fm, uid, "actgiftsubgate")
+	requireGiftScreenText(t, got, "🎁 Подарок активирован")
+
+	if err := fs.UpsertUser(ctx, blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetBlocked(ctx, blocked, true); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(fm.texts)
+	a.handleCallback(ctx, cb(noAccess, cbGift+":sub"))
+	denied := strings.Join(fm.texts[before:], "\n")
+	requireGiftScreenText(t, denied, "Бот работает по приглашениям")
+	if strings.Contains(denied, "ваша подписка активна") {
+		t.Fatalf("пользователь без Доступа открыл подписку:\n%s", denied)
+	}
+
+	before = len(fm.texts)
+	a.handleCallback(ctx, cb(blocked, cbGift+":sub"))
+	blockedReply := strings.Join(fm.texts[before:], "\n")
+	requireGiftScreenText(t, blockedReply, "Доступ к боту ограничен")
+	if strings.Contains(blockedReply, "ваша подписка активна") {
+		t.Fatalf("заблокированный открыл подписку:\n%s", blockedReply)
+	}
+
+	// Победитель с Доступом по-прежнему попадает в свою подписку.
+	before = len(fm.texts)
+	a.handleCallback(ctx, cb(uid, cbGift+":sub"))
+	mine := strings.Join(fm.texts[before:], "\n")
+	requireGiftScreenText(t, mine, "ваша подписка активна")
+	if strings.Contains(logs.String(), "actgiftsubgate") {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Повтор победителя без сохранённого срока (старые данные) не подставляет
+// синтетическую дату, а показывает экран повтора без даты.
+func TestGiftActivate_RepeatWithoutExpiryShowsNoDate(t *testing.T) {
+	panel := newGiftActivationPanel()
+	a, fm, fs, logs := giftActivateTestApp(t, panel)
+	const uid = int64(1000005981)
+	const code = "actgiftrepeatnodate"
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC) }
+	createGift(t, fs, code, deadline, func(inv *model.Invite) {
+		inv.GiftState = model.GiftStateActivated
+		inv.GiftRecipient = uid
+	})
+	got := openGiftScreenFor(t, a, fm, uid, code)
+	requireGiftScreenText(t, got, "Вы уже получили подарок", "Подписка уже активна в вашем аккаунте.")
+	if !containsString(giftKeyboardLabels(fm.lastKB), "Моя подписка") {
+		t.Fatalf("на повторе без срока нет кнопки подписки: %v", fm.lastKB)
+	}
+	if strings.Contains(got, "Подписка до ") {
+		t.Fatalf("повтор без срока показал синтетическую дату:\n%s", got)
+	}
+	if attempts, writes, users, _ := panel.snapshot(); attempts != 0 || writes != 0 || users != 0 {
+		t.Fatalf("повтор без срока записал в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
 	}
 	if strings.Contains(logs.String(), code) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())

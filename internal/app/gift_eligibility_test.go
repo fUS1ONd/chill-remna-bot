@@ -388,16 +388,20 @@ func TestGiftCheck_EligibleNewcomerAndAccessWithoutSubscription(t *testing.T) {
 				Amount: "250", Status: model.PaymentPaid, CreatedAt: "2025-01-01T00:00:00Z",
 			})
 
-			openGiftScreenFor(t, a, fm, uid, code)
+			opened := openGiftScreenFor(t, a, fm, uid, code)
+			requireGiftScreenText(t, opened, giftTitle, giftTerms, giftEligible, wantDeadline)
+			if !strings.Contains(strings.Join(fm.buttonLabels(), "\n"), i18nRuBtnActivate) {
+				t.Fatalf("на экране подходящего человека нет кнопки активации: %v", fm.lastKB)
+			}
+			// Одно нажатие запускает выдачу; при недоступном скваде в имитаторе
+			// панели выдачи нет, но и отказа по истории нет.
 			got := pressGiftButtonFor(t, a, fm, uid, i18nRuBtnActivate)
-			requireGiftScreenText(t, got, giftTitle, giftTerms, giftEligible, wantDeadline)
+			requireGiftScreenText(t, got, "Активируем подарок…", "Обычные серверы временно недоступны",
+				"Подарок не использован. Попробуйте позже по той же ссылке.")
 			for _, refused := range []string{"У вас уже был пробный период", "У вас уже была подписка", "Активация недоступна", "Не удалось проверить аккаунт"} {
 				if strings.Contains(got, refused) {
 					t.Fatalf("подходящему получателю показан отказ %q:\n%s", refused, got)
 				}
-			}
-			if !strings.Contains(strings.Join(fm.buttonLabels(), "\n"), i18nRuBtnActivate) {
-				t.Fatalf("на экране подходящего человека нет кнопки активации: %v", fm.lastKB)
 			}
 			assertGiftNotConsumed(t, fs, code)
 			if c.hasAcc {
@@ -569,9 +573,13 @@ func TestGiftCheck_TimeBoundaryAndNextEligibleAfterRefusal(t *testing.T) {
 	soon := time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
 	createGift(t, fs, codeSoon, soon, nil)
 	const uid = int64(1000002006)
-	openGiftScreenFor(t, a, fm, uid, codeSoon)
+	opened := openGiftScreenFor(t, a, fm, uid, codeSoon)
+	requireGiftScreenText(t, opened, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(soon))
 	got := pressGiftButtonFor(t, a, fm, uid, i18nRuBtnActivate)
-	requireGiftScreenText(t, got, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(soon))
+	requireGiftScreenText(t, got, "Активируем подарок…", "Обычные серверы временно недоступны")
+	if strings.Contains(got, "Срок активации истёк") {
+		t.Fatalf("за секунду до окончания подарок уже просрочен:\n%s", got)
+	}
 	assertGiftNotConsumed(t, fs, codeSoon)
 
 	// Ровно в момент окончания (начало текущей секунды уже наступило).
@@ -619,9 +627,10 @@ func TestGiftCheck_TimeBoundaryAndNextEligibleAfterRefusal(t *testing.T) {
 	assertGiftNotConsumed(t, fs, codeReusable)
 
 	const suitable = int64(1000002008)
-	openGiftScreenFor(t, a, fm, suitable, codeReusable)
+	opened = openGiftScreenFor(t, a, fm, suitable, codeReusable)
+	requireGiftScreenText(t, opened, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(reusableUntil))
 	got = pressGiftButtonFor(t, a, fm, suitable, i18nRuBtnActivate)
-	requireGiftScreenText(t, got, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(reusableUntil))
+	requireGiftScreenText(t, got, "Обычные серверы временно недоступны")
 	assertGiftNotConsumed(t, fs, codeReusable)
 	assertGiftNoAccessGranted(t, a, fs, suitable)
 	if panel.writeCount() != 0 {
@@ -658,9 +667,13 @@ func TestGiftCheck_ServerTimeExactBoundary(t *testing.T) {
 
 	now := deadline.Add(-time.Second)
 	a.now = func() time.Time { return now }
-	openGiftScreenFor(t, a, fm, uid, code)
+	opened := openGiftScreenFor(t, a, fm, uid, code)
+	requireGiftScreenText(t, opened, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(deadline))
 	got := pressGiftButtonFor(t, a, fm, uid, i18nRuBtnActivate)
-	requireGiftScreenText(t, got, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(deadline))
+	requireGiftScreenText(t, got, "Обычные серверы временно недоступны")
+	if strings.Contains(got, "Срок активации истёк") {
+		t.Fatalf("за секунду до окончания подарок уже просрочен:\n%s", got)
+	}
 	assertGiftNotConsumed(t, fs, code)
 
 	now = deadline

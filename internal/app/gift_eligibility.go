@@ -74,7 +74,21 @@ func (a *App) CheckGiftEligibility(ctx context.Context, tgID int64, code string)
 		return GiftEligibilityResult{Status: model.GiftStatusInvalid}
 	}
 	deadline := formatGiftDeadline(inv.ExpiresAt)
-	switch inv.GiftStatus(a.serverNow()) {
+	status := inv.GiftStatus(a.serverNow())
+	// Незавершённая попытка важнее истечения срока: выдача могла начаться до
+	// expires_at, а ответ панели потеряться. До установления исхода человек
+	// должен видеть ожидание сверки, а не «срок истёк».
+	if status == model.GiftStatusAvailable || status == model.GiftStatusExpired {
+		att, err := a.store.GiftAttempt(ctx, code)
+		if err != nil {
+			a.log.Warn("gift check: попытка активации", "err", err)
+			return GiftEligibilityResult{Status: GiftCheckRetry}
+		}
+		if att != nil && (att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
+			return GiftEligibilityResult{Status: model.GiftStatusChecking, Deadline: deadline}
+		}
+	}
+	switch status {
 	case model.GiftStatusRevoked:
 		return GiftEligibilityResult{Status: model.GiftStatusRevoked, Deadline: deadline}
 	case model.GiftStatusActivated:
@@ -84,14 +98,6 @@ func (a *App) CheckGiftEligibility(ctx context.Context, tgID int64, code string)
 	case model.GiftStatusAvailable:
 	default:
 		return GiftEligibilityResult{Status: model.GiftStatusInvalid}
-	}
-	att, err := a.store.GiftAttempt(ctx, code)
-	if err != nil {
-		a.log.Warn("gift check: попытка активации", "err", err)
-		return GiftEligibilityResult{Status: GiftCheckRetry}
-	}
-	if att != nil && (att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
-		return GiftEligibilityResult{Status: model.GiftStatusChecking, Deadline: deadline}
 	}
 	if tgID == 0 {
 		return GiftEligibilityResult{Status: GiftCheckRetry}
