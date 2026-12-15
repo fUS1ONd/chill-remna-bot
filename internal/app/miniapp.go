@@ -136,6 +136,9 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 	ctx = remnawave.WithLookupMemo(ctx)
 	panel := a.panelClient()
 	var dto web.MiniSubDTO
+	if q := a.giftUpgradeInfo(ctx, tgID); q.Active || q.Expired {
+		dto.Gift = miniGiftDTO(a.lang(tgID), q)
+	}
 	if panel == nil {
 		return dto
 	}
@@ -222,14 +225,8 @@ func (a *App) MiniPlans(ctx context.Context, tgID int64) web.MiniPlansDTO {
 	// Свой тариф в режиме «по ссылке» витрина прячет, но продлевать его
 	// человек вправе — как из чата по кнопке «Продлить».
 	pc := a.miniPlanCtx(ctx, tgID)
-	if pc.gift.Active {
-		dto.Gift = &web.MiniGiftDTO{
-			Active:        true,
-			RemainingDays: pc.gift.RemainingDays,
-			ExpireAt:      pc.gift.ExpireAt.Format(time.RFC3339),
-			ExpireDate:    formatGiftUpgradeDate(pc.gift.ExpireAt, pc.lang),
-			Terms:         giftUpgradeKeepTerms(pc.lang, pc.gift.RemainingDays, 1),
-		}
+	if gift := miniGiftDTO(pc.lang, pc.gift); gift != nil {
+		dto.Gift = gift
 	}
 	if own := a.ownLinkPlan(ctx, pc.own); own != nil {
 		plans = append(plans, *own)
@@ -360,11 +357,16 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 			BalanceOK:  a.saleGridCurrency(&sale{Plan: p, D: d, Months: d.Months}),
 		})
 		last := &pd.Durations[len(pd.Durations)-1]
-		if pc.gift.Active && !p.IsTraffic() {
-			final := pc.gift.ExpireAt.AddDate(0, d.Months, 0)
+		if (pc.gift.Active || pc.gift.Expired) && !p.IsTraffic() {
+			var final time.Time
+			if pc.gift.Active {
+				final = pc.gift.ExpireAt.AddDate(0, d.Months, 0)
+			} else {
+				final = pc.gift.Now.AddDate(0, d.Months, 0)
+			}
 			last.GiftFinalExpireAt = final.Format(time.RFC3339)
 			last.GiftFinalDate = formatGiftUpgradeDate(final, lang)
-			last.GiftTerms = giftUpgradeKeepTerms(lang, pc.gift.RemainingDays, d.Months)
+			last.GiftTerms = giftUpgradeStorefrontTerms(lang, pc.gift, d.Months)
 		}
 		if showServers {
 			last.Servers = g.hosts
@@ -387,6 +389,24 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 		pd.Durations[bestIdx].Best = !a.webUICfg().HideBest
 	}
 	return pd, len(pd.Durations) > 0
+}
+
+// miniGiftDTO — представление подарка для мини-аппа и кабинета: витрина,
+// карточка подписки и подтверждение. nil — подарка у человека нет или он уже
+// перешёл на платный тариф.
+func miniGiftDTO(lang string, q giftUpgradeQuote) *web.MiniGiftDTO {
+	if !q.Active && !q.Expired {
+		return nil
+	}
+	return &web.MiniGiftDTO{
+		Active:        q.Active,
+		Expired:       q.Expired,
+		RemainingDays: q.RemainingDays,
+		ExpireAt:      q.ExpireAt.Format(time.RFC3339),
+		ExpireDate:    formatGiftUpgradeDate(q.ExpireAt, lang),
+		UntilDate:     formatGiftUntilDate(q.ExpireAt, lang),
+		Terms:         giftUpgradeStorefrontTerms(lang, q, 1),
+	}
 }
 
 // MiniTrial activates the free trial (mirrors activateTrial's core). Read of
@@ -614,6 +634,7 @@ func (a *App) miniGiftUpgradeDTO(ctx context.Context, lang string, tgID int64, s
 		BalanceKopecks: balanceK,
 		Insufficient:   insufficient,
 		Failed:         failed,
+		GiftExpired:    gift.Expired,
 	}
 	if insufficient && costK > balanceK {
 		dto.ShortfallKopecks = costK - balanceK

@@ -357,15 +357,22 @@ type MiniUpgradeDTO struct {
 	Insufficient     bool   `json:"insufficient,omitempty"`
 	ShortfallKopecks int64  `json:"shortfall_kopecks,omitempty"`
 	Failed           bool   `json:"failed,omitempty"`
+	// GiftExpired — подарок уже закончился, оплаченный срок начался с покупки.
+	GiftExpired bool `json:"gift_expired,omitempty"`
 }
 
-// MiniGiftDTO — активный подарок на витрине мини-аппа и кабинета.
+// MiniGiftDTO — подарок получателя: активный или уже закончившийся, но ещё без
+// первой покупки. На витрине и в подтверждении задаёт условия, а в карточке
+// подписки — её состояние.
 type MiniGiftDTO struct {
 	Active        bool   `json:"active"`
+	Expired       bool   `json:"expired,omitempty"`
 	RemainingDays int    `json:"remaining_days"`
 	ExpireAt      string `json:"expire_at"`
 	ExpireDate    string `json:"expire_date"`
-	Terms         string `json:"terms"`
+	// UntilDate — та же дата с «г.» для карточки подписки («14 января 2027 г.»).
+	UntilDate string `json:"until_date,omitempty"`
+	Terms     string `json:"terms"`
 }
 
 // MiniAutoPayDTO describes automatic renewal for the current user: whether the
@@ -520,6 +527,8 @@ type MiniSubDTO struct {
 	// AddSubName — название опции по тарифу пользователя (пусто — фронт
 	// показывает стандартное «Доп-сервер»).
 	AddSubName string `json:"addsub_name,omitempty"`
+	// Gift — карточка подарка получателя (активен или закончился).
+	Gift *MiniGiftDTO `json:"gift,omitempty"`
 }
 
 // MiniDeviceDTO — одно подключённое устройство. Сервер уже собрал обе строки

@@ -210,6 +210,10 @@ func TestGiftExpiry_MockupTelegramWebAndLatePurchase(t *testing.T) {
 	if r := a.MiniTrial(ctx, uid); r.OK {
 		t.Fatalf("MiniTrial выдал триал после подарка: %+v", r)
 	}
+	a.handleCallback(ctx, cb(uid, "menu:trial"))
+	if pu := panel.userByTelegram(uid); pu == nil || pu.ExpireAt != giftExpiryGiftEnds || panel.resetCount(uid) != 0 {
+		t.Fatalf("старая кнопка триала изменила подписку: %+v resets=%d", pu, panel.resetCount(uid))
+	}
 	createGift(t, fs, "giftother", expiredAt.Add(72*time.Hour), func(inv *model.Invite) {
 		inv.GiftNumber = 2
 		inv.CreatedAt = expiredAt.Format(time.RFC3339)
@@ -262,7 +266,7 @@ func TestGiftExpiry_MockupTelegramWebAndLatePurchase(t *testing.T) {
 		"Проверьте покупку",
 		"«Семейный»",
 		"1 месяц",
-		"Действует до 17 февраля 2027",
+		"Действует до: 17 февраля 2027",
 		"650 ₽",
 		"1024 ГБ нового трафика · до 8 устройств",
 		"На балансе 100 ₽",
@@ -475,7 +479,7 @@ func TestGiftExpiry_NormalAndPerpetualUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	seed(normalUID, expiredAt.Add(-48*time.Hour).Format(time.RFC3339))
+	seed(normalUID, time.Now().UTC().Add(-48*time.Hour).Format(time.RFC3339))
 	seed(perpetualUID, "2099-01-01T00:00:00Z")
 
 	// Обычная истёкшая подписка: прежний экран, без карточки подарка.

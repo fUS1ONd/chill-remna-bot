@@ -196,6 +196,8 @@ func (p *giftActivationPanel) userJSON(u *giftPanelUser) map[string]any {
 		"createdAt":            u.CreatedAt,
 		"trafficLimitBytes":    u.Traffic,
 		"trafficLimitStrategy": u.Strategy,
+		"usedTrafficBytes":     p.trafficUsed[u.TelegramID],
+		"userTraffic":          map[string]any{"usedTrafficBytes": p.trafficUsed[u.TelegramID]},
 		"activeInternalSquads": u.Squads,
 		"externalSquadUuid":    u.External,
 	}

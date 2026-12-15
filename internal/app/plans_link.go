@@ -307,13 +307,13 @@ func (a *App) showPlanOfferView(ctx context.Context, chatID int64, p *model.Plan
 		b.WriteString("\n\n")
 		b.WriteString(html.EscapeString(desc))
 	}
-	if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active {
+	if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active || gift.Expired {
 		months := 1
 		if sold := soldDurations(p); len(sold) > 0 && sold[0].Months > 0 {
 			months = sold[0].Months
 		}
 		b.WriteString("\n\n")
-		b.WriteString(html.EscapeString(giftUpgradeKeepTerms(lang, gift.RemainingDays, months)))
+		b.WriteString(html.EscapeString(giftUpgradeStorefrontTerms(lang, gift, months)))
 		b.WriteString("\n")
 		b.WriteString(html.EscapeString(giftUpgradeStorefrontNote(lang)))
 	}

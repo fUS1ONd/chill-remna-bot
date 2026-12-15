@@ -64,6 +64,9 @@ type Client struct {
 	// числе после привязки Telegram ("" — писать нечего). Отдельно от emailFor:
 	// искать по почте можно только аккаунты без Telegram, а вписывать — всем.
 	accountEmail func(ctx context.Context, telegramID int64) string
+	// now — серверное время клиента; nil — time.Now. Тесты подменяют его тем же
+	// часами, что и приложение, чтобы сроки подарка и планов считались согласованно.
+	now func() time.Time
 }
 
 // SetEmailResolver подключает поиск учётки по почте для аккаунтов кабинета.
@@ -76,6 +79,19 @@ func (c *Client) SetEmailResolver(f func(ctx context.Context, telegramID int64) 
 // кабинета. Вызывать до первого запроса.
 func (c *Client) SetAccountEmail(f func(ctx context.Context, telegramID int64) string) {
 	c.accountEmail = f
+}
+
+// SetNow подменяет время клиента (nil — обычное time.Now). Вызывать до
+// первого запроса.
+func (c *Client) SetNow(f func() time.Time) {
+	c.now = f
+}
+
+func (c *Client) nowUTC() time.Time {
+	if c != nil && c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // emailToWrite — почта для поля email учётки ("" — не писать). Панель
@@ -832,12 +848,16 @@ func (c *Client) findAddSub(ctx context.Context, mainUsername string, telegramID
 
 // expired reports whether an RFC3339 expiry is in the past. Unparsable values
 // are treated as not expired, so a panel quirk never silently skips a user.
-func expired(expireAt string) bool {
+func expiredAt(expireAt string, now time.Time) bool {
 	t, err := time.Parse(time.RFC3339, expireAt)
 	if err != nil {
 		return false
 	}
-	return !t.After(time.Now().UTC())
+	return !t.After(now)
+}
+
+func (c *Client) expired(expireAt string) bool {
+	return expiredAt(expireAt, c.nowUTC())
 }
 
 // AddSubOptions carries everything the bot decides about the add-on user B.
@@ -900,7 +920,7 @@ func (c *Client) UpsertAddSub(ctx context.Context, telegramID int64, opt AddSubO
 // UpsertAddSubForUser is UpsertAddSub for an already-fetched main user, so the
 // admin backfill can walk the panel's user list without re-reading each user.
 func (c *Client) UpsertAddSubForUser(ctx context.Context, main PanelUser, opt AddSubOptions) (res AddSubUpsert, err error) {
-	if main.Ref.Empty() || main.ExpireAt == "" || expired(main.ExpireAt) {
+	if main.Ref.Empty() || main.ExpireAt == "" || c.expired(main.ExpireAt) {
 		return res, nil
 	}
 	// Never build an add-on of an add-on.
@@ -1194,7 +1214,7 @@ func termBase(existing *panelUser, fromNow bool) *panelUser {
 // обычное продление.
 func (c *Client) CreateOrUpdateUser(ctx context.Context, telegramID int64, months, extraDays int, limits UserLimits) (string, string, error) {
 	return c.grant(ctx, telegramID, limits, true, func(existing *panelUser) string {
-		return nextExpire(termBase(existing, limits.FromNow), months, extraDays)
+		return nextExpireAt(c.nowUTC(), termBase(existing, limits.FromNow), months, extraDays)
 	})
 }
 
@@ -1216,7 +1236,7 @@ type GrantResult struct {
 
 func (c *Client) CreateOrUpdateUserDays(ctx context.Context, telegramID int64, days int, limits UserLimits) (string, string, error) {
 	return c.grant(ctx, telegramID, limits, false, func(existing *panelUser) string {
-		return nextExpireDays(existing, days, 0)
+		return nextExpireDaysAt(c.nowUTC(), existing, days, 0)
 	})
 }
 
@@ -1325,7 +1345,7 @@ func (c *Client) GrantGift(ctx context.Context, telegramID int64, expireAt strin
 // месячный объём каждую неделю. Когда сбрасывать, решает вызывающий.
 func (c *Client) ExtendUserDays(ctx context.Context, telegramID int64, days, extraDays int, limits UserLimits, reset bool) (string, string, error) {
 	return c.grant(ctx, telegramID, limits, reset, func(existing *panelUser) string {
-		return nextExpireDays(termBase(existing, limits.FromNow), days, extraDays)
+		return nextExpireDaysAt(c.nowUTC(), termBase(existing, limits.FromNow), days, extraDays)
 	})
 }
 
@@ -1944,7 +1964,7 @@ func (c *Client) SubscriptionSnapshot(ctx context.Context, telegramID int64) (Su
 	}
 	if u.TrafficLimitBytes > 0 {
 		created, _ := time.Parse(time.RFC3339, u.CreatedAt)
-		next := NextTrafficReset(u.TrafficLimitStrategy, created, time.Now())
+		next := NextTrafficReset(u.TrafficLimitStrategy, created, c.nowUTC())
 		if exp, err := time.Parse(time.RFC3339, u.ExpireAt); err == nil && next.After(exp) {
 			next = time.Time{}
 		}
@@ -2430,7 +2450,10 @@ func (c *Client) upsertCall(ctx context.Context, method, path string, body any) 
 }
 
 func nextExpire(existing *panelUser, months, extraDays int) string {
-	now := time.Now().UTC()
+	return nextExpireAt(time.Now().UTC(), existing, months, extraDays)
+}
+
+func nextExpireAt(now time.Time, existing *panelUser, months, extraDays int) string {
 	base := now
 	if existing != nil && existing.ExpireAt != "" {
 		if t, err := time.Parse(time.RFC3339, existing.ExpireAt); err == nil && t.After(base) {
@@ -2448,7 +2471,10 @@ func nextExpire(existing *panelUser, months, extraDays int) string {
 
 // nextExpireDays — nextExpire для срока в днях.
 func nextExpireDays(existing *panelUser, days, extraDays int) string {
-	now := time.Now().UTC()
+	return nextExpireDaysAt(time.Now().UTC(), existing, days, extraDays)
+}
+
+func nextExpireDaysAt(now time.Time, existing *panelUser, days, extraDays int) string {
 	base := now
 	if existing != nil && existing.ExpireAt != "" {
 		if t, err := time.Parse(time.RFC3339, existing.ExpireAt); err == nil && t.After(base) {

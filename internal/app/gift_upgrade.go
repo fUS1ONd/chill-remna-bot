@@ -16,10 +16,15 @@ import (
 // платежей.
 
 type giftUpgradeQuote struct {
-	Active        bool
+	Active bool
+	// Expired — подарок уже закончился, но покупка ещё не совершалась:
+	// оплаченный срок начинается с момента покупки, а не с даты подарка.
+	Expired       bool
 	ExpireAt      time.Time
 	RemainingDays int
 	FinalExpireAt time.Time
+	// Now — момент расчёта (серверные часы), от него считается срок поздней покупки.
+	Now time.Time
 }
 
 var giftMonthsEN = [...]string{
@@ -99,17 +104,41 @@ func formatGiftUpgradeShortDate(t time.Time, lang string) string {
 	return fmt.Sprintf("%d %s", t.Day(), giftMonths[t.Month()-1])
 }
 
+// formatGiftUntilDate — дата окончания в карточке подписки, как в образце:
+// «14 января 2027 г.» (в английском — без «г.»).
+func formatGiftUntilDate(t time.Time, lang string) string {
+	if t.IsZero() {
+		return ""
+	}
+	s := formatGiftUpgradeDate(t, lang)
+	if lang == model.LangEN {
+		return s
+	}
+	return s + " г."
+}
+
 func giftUpgradeFromUser(u *model.User, now time.Time, months, days int) giftUpgradeQuote {
 	var q giftUpgradeQuote
 	if u == nil || u.NotifyKind != "gift" || u.SubExpireAt == "" {
 		return q
 	}
 	exp, err := time.Parse(time.RFC3339, u.SubExpireAt)
-	if err != nil || !exp.After(now) {
+	if err != nil {
+		return q
+	}
+	now = now.UTC()
+	q.ExpireAt = exp.UTC()
+	q.Now = now
+	if !exp.After(now) {
+		q.Expired = true
+		if days > 0 {
+			q.FinalExpireAt = now.AddDate(0, 0, days)
+		} else if months > 0 {
+			q.FinalExpireAt = now.AddDate(0, months, 0)
+		}
 		return q
 	}
 	q.Active = true
-	q.ExpireAt = exp.UTC()
 	q.RemainingDays = daysUntil(exp, now)
 	if days > 0 {
 		q.FinalExpireAt = q.ExpireAt.AddDate(0, 0, days)
@@ -130,7 +159,8 @@ func (a *App) giftUpgradeFor(ctx context.Context, tgID int64, months, days int) 
 	return giftUpgradeFromUser(u, a.serverNow(), months, days)
 }
 
-// giftUpgradeInfo — сведения об активном подарке без привязки к сроку покупки.
+// giftUpgradeInfo — сведения о подарке получателя (активном или истёкшем) без
+// привязки к сроку покупки.
 func (a *App) giftUpgradeInfo(ctx context.Context, tgID int64) giftUpgradeQuote {
 	return a.giftUpgradeFor(ctx, tgID, 0, 0)
 }
@@ -171,7 +201,7 @@ func (a *App) giftUpgradeSale(ctx context.Context, tgID int64, s *sale) (giftUpg
 	}
 	months := s.Months
 	q := a.giftUpgradeFor(ctx, tgID, months, 0)
-	if !q.Active {
+	if !q.Active && !q.Expired {
 		return giftUpgradeTerms{}, false
 	}
 	snap := a.saleSnapshot(s)
@@ -206,6 +236,22 @@ func giftUpgradeStorefrontNote(lang string) string {
 		return "After payment you will receive the full traffic package."
 	}
 	return "После оплаты вы получите полный пакет трафика."
+}
+
+// giftUpgradeLateTerms — условия витрины после окончания подарка: срок
+// начинается с покупки, БС включается сразу.
+func giftUpgradeLateTerms(lang string) string {
+	if lang == model.LangEN {
+		return "VPN with blocklist bypass will work right after payment."
+	}
+	return "Сразу после оплаты заработает VPN с обходом белых списков."
+}
+
+func giftUpgradeStorefrontTerms(lang string, q giftUpgradeQuote, months int) string {
+	if q.Expired {
+		return giftUpgradeLateTerms(lang)
+	}
+	return giftUpgradeKeepTerms(lang, q.RemainingDays, months)
 }
 
 func giftUpgradeKeepTerms(lang string, days, months int) string {
@@ -304,6 +350,13 @@ func giftUpgradeSuccessKeep(lang string, days int) string {
 	return fmt.Sprintf("Обход белых списков уже доступен. Все %s подарка сохранены.", giftDaysPhrase(lang, days))
 }
 
+func giftUpgradeLateSuccess(lang string) string {
+	if lang == model.LangEN {
+		return "Bypassing blocklists is already available."
+	}
+	return "Обход белых списков уже доступен."
+}
+
 func giftUpgradeInsufficientTitle(lang string, shortfallK int64) string {
 	if lang == model.LangEN {
 		return fmt.Sprintf("Short by %s ₽", kopecksToRub(shortfallK))
@@ -337,6 +390,96 @@ func giftUpgradeFailedBody(lang string, untilShort string) string {
 		return fmt.Sprintf("No money was charged. The gift remains active until %s.", untilShort)
 	}
 	return fmt.Sprintf("Деньги не списаны. Подарок продолжает действовать до %s.", untilShort)
+}
+
+func giftUpgradeLateFailedBody(lang string) string {
+	if lang == model.LangEN {
+		return "No money was charged. You can try again."
+	}
+	return "Деньги не списаны. Можно попробовать ещё раз."
+}
+
+// Тексты карточки подарка в «Моей подписке» и в мини-аппе/кабинете.
+
+func giftSubActiveTitle(lang string) string {
+	if lang == model.LangEN {
+		return "🎁 Gift · Active"
+	}
+	return "🎁 Подарок · Активен"
+}
+
+func giftSubExpiredTitle(lang string) string {
+	if lang == model.LangEN {
+		return "🎁 Gift · Ended"
+	}
+	return "🎁 Подарок · Завершён"
+}
+
+func giftSubRemaining(lang string, days int) string {
+	if lang == model.LangEN {
+		if days == 1 {
+			return "1 day left"
+		}
+		return fmt.Sprintf("%d days left", days)
+	}
+	return fmt.Sprintf("%s осталось", giftDaysPhrase(lang, days))
+}
+
+func giftSubUntil(lang string, date string) string {
+	if lang == model.LangEN {
+		return "Until " + date
+	}
+	return "До " + date
+}
+
+func giftSubExpiredHeading(lang string) string {
+	if lang == model.LangEN {
+		return "30 days of the gift are over"
+	}
+	return "30 дней подарка прошли"
+}
+
+func giftSubExpiredBody(lang, date string) string {
+	if lang == model.LangEN {
+		return fmt.Sprintf("VPN was disabled on %s. Choose a plan to reconnect.", date)
+	}
+	// formatGiftUntilDate уже заканчивается точкой после «г.».
+	return fmt.Sprintf("VPN отключён с %s Выберите тариф, чтобы снова подключиться.", date)
+}
+
+func giftSubLoginKept(lang string) string {
+	if lang == model.LangEN {
+		return "Your account sign-in is kept."
+	}
+	return "Вход в аккаунт сохранён."
+}
+
+func giftSubInviteNote(lang string) string {
+	if lang == model.LangEN {
+		return "You can invite friends after your first subscription purchase."
+	}
+	return "Приглашать друзей можно после первой покупки подписки."
+}
+
+func giftSubServersNote(lang string) string {
+	if lang == model.LangEN {
+		return "Regular servers without blocklist bypass."
+	}
+	return "Обычные серверы без обхода белых списков."
+}
+
+func giftSubTrafficLabel(lang string) string {
+	if lang == model.LangEN {
+		return "Used"
+	}
+	return "Использовано"
+}
+
+func giftSubOf(lang string) string {
+	if lang == model.LangEN {
+		return "of"
+	}
+	return "из"
 }
 
 func giftUpgradeSuccessTitle(lang string) string {

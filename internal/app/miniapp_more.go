@@ -219,16 +219,7 @@ func (a *App) MiniPlanLink(ctx context.Context, tgID int64, code string) web.Min
 		return unknown
 	}
 	a.linkPlanOpen(tgID, p.Code)
-	var gift *web.MiniGiftDTO
-	if pc.gift.Active {
-		gift = &web.MiniGiftDTO{
-			Active:        true,
-			RemainingDays: pc.gift.RemainingDays,
-			ExpireAt:      pc.gift.ExpireAt.Format(time.RFC3339),
-			ExpireDate:    formatGiftUpgradeDate(pc.gift.ExpireAt, pc.lang),
-			Terms:         giftUpgradeKeepTerms(pc.lang, pc.gift.RemainingDays, 1),
-		}
-	}
+	gift := miniGiftDTO(pc.lang, pc.gift)
 	if p.IsTraffic() {
 		return web.MiniPlansDTO{Traffic: []web.MiniPlanDTO{pd}, Gift: gift}
 	}

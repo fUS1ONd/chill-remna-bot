@@ -457,6 +457,12 @@ var L={ru:{
  gift_topup:'Пополнить баланс',gift_failed:'Оплата не прошла',gift_failed_body:'Деньги не списаны. Подарок продолжает действовать до %s.',
  gift_retry:'Попробовать снова',gift_ok:'✅ Тариф подключён',gift_ok_plan:'«%s» действует до %s.',
  gift_ok_keep:'Обход белых списков уже доступен. Все %s подарка сохранены.',gift_ok_charge:'С баланса списано %s. Осталось %s.',
+ gift_label:'🎁 Подарок',gift_active_badge:'Активен',gift_expired_badge:'Завершён',
+ gift_servers_note:'Обычные серверы без обхода белых списков.',gift_invite_note:'Приглашать друзей можно после первой покупки подписки.',
+ gift_expired_title:'30 дней подарка прошли',gift_expired_body:'VPN отключён с %s Выберите тариф, чтобы снова подключиться.',gift_login_kept:'Вход в аккаунт сохранён.',
+ gift_used:'Использовано',gift_of:'из',
+ gift_late_terms:'Сразу после оплаты заработает VPN с обходом белых списков.',gift_ok_bs:'Обход белых списков уже доступен.',
+ gift_failed_late:'Деньги не списаны. Можно попробовать ещё раз.',
  gift_done:'Подключить VPN'
 },en:{
  account_title:'Account',loading_fail:'Failed to load',open_tg:'Open it from Telegram',
@@ -524,6 +530,12 @@ var L={ru:{
  gift_topup:'Top up balance',gift_failed:'Payment failed',gift_failed_body:'No money was charged. The gift remains active until %s.',
  gift_retry:'Try again',gift_ok:'✅ Plan activated',gift_ok_plan:'«%s» is active until %s.',
  gift_ok_keep:'Bypassing blocklists is already available. All %s of the gift are kept.',gift_ok_charge:'Charged %s from balance. %s left.',
+ gift_label:'🎁 Gift',gift_active_badge:'Active',gift_expired_badge:'Ended',
+ gift_servers_note:'Regular servers without blocklist bypass.',gift_invite_note:'You can invite friends after your first subscription purchase.',
+ gift_expired_title:'30 days of the gift are over',gift_expired_body:'VPN was disabled on %s. Choose a plan to reconnect.',gift_login_kept:'Your account sign-in is kept.',
+ gift_used:'Used',gift_of:'of',
+ gift_late_terms:'VPN with blocklist bypass will work right after payment.',gift_ok_bs:'Bypassing blocklists is already available.',
+ gift_failed_late:'No money was charged. You can try again.',
  gift_done:'Connect VPN'
 }};
 function T(k){var d=L[STATE.lang]||L.ru;var s=(k in d)?d[k]:(L.ru[k]||k);for(var i=1;i<arguments.length;i++)s=s.replace('%s',arguments[i]);return s;}
@@ -668,7 +680,8 @@ var SECTS={traffic:'home',packpay:'home',home:'home',plans:'plans',plan:'plans',
 // К списку тарифов с экрана тарифа: пришли из списка — просто назад, иначе
 // список встаёт на место тарифа, и «Назад» в нём ведёт туда же, куда вёл бы.
 function toPlans(){var t=STACK[STACK.length-1];if(t&&t.name==='plans'){goBack();return;}go('plans',undefined,{replace:true});}
-function giftPlansActive(){return !!(STATE.gift&&STATE.gift.active&&STATE.plans.some(function(p){return !isTraffic(p);}));}
+function giftMode(){return !!(STATE.gift&&(STATE.gift.active||STATE.gift.expired));}
+function giftPlansActive(){return !!(giftMode()&&STATE.plans.some(function(p){return !isTraffic(p);}));}
 function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1&&!giftPlansActive()){go('plan',{code:STATE.plans[0].code});return;}go(name);}
 function renderSide(on){
   var side=document.getElementById('side');if(!side)return;
@@ -690,8 +703,8 @@ function renderSide(on){
   // Кошелька нет — на его месте промокод: иначе на широком экране код ввести негде.
   if(walletShown())h+=it('wallet',IC.wallet,T('wallet'),'navTo(\'wallet\')',rub(STATE.balanceK));
   else if(!m.perpetual)h+=it('wallet',IC.tag,T('promo'),'navTo(\'promo\')');
-  if(s.sub_url)h+=it('connect',IC.download,T('conn_title'),'navTo(\'connect\')');
-  if(s.active)h+=it('devices',IC.device,T('devices_title'),'navTo(\'devices\')',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'');
+  if(s.sub_url&&!(s.gift&&s.gift.expired))h+=it('connect',IC.download,T('conn_title'),'navTo(\'connect\')');
+  if(s.active&&!(s.gift&&s.gift.expired))h+=it('devices',IC.device,T('devices_title'),'navTo(\'devices\')',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'');
   if(m.referral_on)h+=it('ref',IC.gift,T('ref'),'navTo(\'ref\')');
   if(m.user_invites)h+=it('uinv',IC.gift,T('ref'),'navTo(\'uinv\')');
   h+=it('account',IC.user,T('acct'),'navTo(\'account\')');
@@ -759,6 +772,7 @@ function giftTermsFor(d){
 function giftStorefrontHTML(){
   var g=STATE.gift||{},terms=g.terms||'';
   if(!terms){STATE.plans.forEach(function(p){var d=(p.durations||[])[0];if(!terms&&d)terms=giftTermsFor(d);});}
+  if(!terms&&g.expired)terms=T('gift_late_terms');
   var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('gift_choose'))+'</div>'+
     '<div class="hint">'+esc(terms)+'</div><div class="hint">'+esc(T('gift_note'))+'</div><div class="plans-grid">';
   STATE.plans.forEach(function(p){
@@ -790,6 +804,34 @@ function statusBadge(s){
 }
 function subCard(){
   var s=STATE.sub||{},m=STATE.menu||{},h='';
+  var g=s.gift||null;
+  if(g&&g.expired){
+    h+='<div class="card sub"><div class="st"><span class="lbl">'+esc(T('gift_label'))+'</span><span class="badge"><span class="d"></span>'+esc(T('gift_expired_badge'))+'</span></div>';
+    h+='<div class="h2" style="margin-top:12px">'+esc(T('gift_expired_title'))+'</div>';
+    h+='<div class="hint" style="color:var(--text)">'+esc(T('gift_expired_body',g.until_date||dateS(s.expire_ts||0)))+'</div>';
+    h+='<div class="hint">'+esc(T('gift_login_kept'))+'</div>';
+    h+='<button class="btn" style="margin-top:14px" onclick="openPlans()">'+IC.tag+esc(T('choose_plan'))+'</button>';
+    h+='<div class="hint">'+esc(T('gift_invite_note'))+'</div></div>';
+    if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
+    return h;
+  }
+  if(g&&g.active){
+    var days=g.remaining_days||daysLeft(s.expire_ts||0);
+    h+='<div class="card sub"><div class="st"><span class="lbl">'+esc(T('gift_label'))+'</span><span class="badge ok"><span class="d"></span>'+esc(T('gift_active_badge'))+'</span></div>';
+    h+='<div class="days"><b>'+days+'</b><span>'+esc(daysW(days))+' '+esc(T('days_left'))+'</span></div>';
+    h+='<div class="muted small">'+esc(T('until'))+' '+esc(g.until_date||dateS(s.expire_ts||0))+'</div>';
+    var gmeta='';
+    if(s.traffic_ok){var gu=Number(s.traffic_used)||0,gl=Number(s.traffic_limit)||0;gmeta+='<span>'+esc(T('gift_used'))+': <b>'+esc(gl>0?gb(gu)+' '+T('gift_of')+' '+gb(gl):gb(gu))+'</b></span>';}
+    if(s.devices_ok)gmeta+='<span>'+esc(T('devices'))+': <b>'+esc(s.has_limit?(s.devices_used+' '+T('gift_of')+' '+s.device_limit):String(s.devices_used))+'</b></span>';
+    if(gmeta)h+='<div class="meta">'+gmeta+'</div>';
+    if(s.traffic_ok&&Number(s.traffic_limit)>0){var gp=Math.min(100,Math.round((Number(s.traffic_used)||0)*100/Number(s.traffic_limit)));h+='<div class="tbar"><i style="width:'+gp+'%"></i></div>';}
+    h+='<div class="hint">'+esc(T('gift_servers_note'))+'</div>';
+    if(s.sub_url){h+='<div class="link" onclick="copy(\''+jsq(s.sub_url)+'\')"><code>'+esc(s.sub_url)+'</code>'+IC.copy+'</div>';h+='<button class="btn" style="margin-top:12px" onclick="go(\'connect\')">'+IC.download+esc(T('gift_done'))+'</button>';}
+    h+='<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+IC.tag+esc(T('choose_plan'))+'</button>';
+    h+='<div class="hint">'+esc(T('gift_invite_note'))+'</div></div>';
+    if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
+    return h;
+  }
   if(s.active){
     h+='<div class="card sub"><div class="st"><span class="lbl">'+esc(T('sub'))+'</span>'+statusBadge(s)+'</div>';
     if(s.eternal)h+='<div class="h2" style="margin-top:10px">'+esc(T('term_eternal'))+'</div>';
@@ -835,7 +877,7 @@ function homeList(){
   if(m.referral_on)h+=item(IC.gift,T('ref'),'','','go(\'ref\')');
   if(m.user_invites)h+=item(IC.gift,T('ref'),'','','go(\'uinv\')');
   h+=item(IC.tag,T('promo'),'','','go(\'promo\')');
-  if(s.active)h+=item(IC.device,T('devices_title'),'',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'','go(\'devices\')');
+  if(s.active&&!(s.gift&&s.gift.expired))h+=item(IC.device,T('devices_title'),'',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'','go(\'devices\')');
   h+='</div><div class="list">';
   if(legalDocs().length&&m.legal_in_menu)h+=item(IC.doc,T('docs'),'','','go(\'docs\')');
   if(m.support_url)h+=item(IC.life,T('support'),'','','openSmart(\''+jsq(m.support_url)+'\')');
@@ -862,7 +904,8 @@ SCREENS.home=function(){
 // тарифы карточками ниже. Остальное — в меню слева.
 function homeDesk(){
   var s=STATE.sub||{},right='';
-  if(s.active)right=trafficCardM(s)+devicesCardM(s);
+  var gexp=!!(s.gift&&(s.gift.active||s.gift.expired));
+  if(s.active&&!gexp)right=trafficCardM(s)+devicesCardM(s);
   var h='<div class="dgrid">'+(right?'<div class="c7">'+subCard()+'</div><div class="c5">'+right+'</div>':'<div class="c12">'+subCard()+'</div>')+'</div>';
   if(STATE.plans.length)h+='<div class="sect">'+esc(T('plans'))+'</div><div class="plans-grid">'+planCards()+'</div>';
   return h;
@@ -933,7 +976,7 @@ SCREENS.plan=function(a){
   var top=STATE.plans.length>1?'<button class="back keep" onclick="toPlans()">'+IC.left+esc(T('other_plans'))+'</button>':backBtn();
   var h=top+'<div style="margin-top:8px"><div class="h1">'+esc(planTitle(p))+'</div>'+(p.description?'<div class="hint">'+esc(p.description)+'</div>':'')+'</div>';
   if(p.own&&a.renew&&STATE.menu.renew_note)h+='<div class="note">'+esc(STATE.menu.renew_note)+'</div>';
-  if(STATE.gift&&STATE.gift.active&&!isTraffic(p))h+='<div class="note"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(d))+'</div><div class="hint">'+esc(T('gift_note'))+'</div></div>';
+  if(giftMode()&&!isTraffic(p))h+='<div class="note"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(d))+'</div><div class="hint">'+esc(T('gift_note'))+'</div></div>';
   var hHead=h;h='';
   h+='<div class="sect">'+esc(T(isTraffic(p)?'price_lbl':'period'))+'</div>';
   ds.forEach(function(x){
@@ -976,7 +1019,7 @@ SCREENS.plan=function(a){
 function pickDur(code,m){haptic();CUR.arg.months=m;rerender();}
 function toCheckout(code,months){
   var p=planBy(code);if(!p)return;
-  if(!(STATE.gift&&STATE.gift.active&&!isTraffic(p))&&!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
+  if(!(giftMode()&&!isTraffic(p))&&!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
   if(STATE.menu.legal_accept&&legalDocs().length){go('legalgate',{code:code,months:months});return;}
   go('checkout',{code:code,months:months});
 }
@@ -987,7 +1030,7 @@ function mNote(m){var N=(STATE.menu&&STATE.menu.pay_notes)||{};return N[m]||'';}
 var M_IC={balance:'wallet',stars:'star',yookassa:'card',cryptobot:'coins',platega:'card',heleket:'coins',tribute:'card',yoomoney:'wallet',ym:'wallet',p2p:'send'};
 SCREENS.checkout=function(a){
   var p=planBy(a.code),d=durBy(p,a.months);if(!p||!d){goHome();return;}
-  if(STATE.gift&&STATE.gift.active&&!isTraffic(p)){giftConfirmScreen(a,p,d);return;}
+  if(giftMode()&&!isTraffic(p)){giftConfirmScreen(a,p,d);return;}
   var h=backBtn()+'<div class="card" style="margin-top:8px"><span class="lbl">'+esc(planTitle(p))+' · '+esc(termW(a.months))+'</span><div class="big">'+esc(price(d))+'</div></div>';
   var hl=h+(DESK?whatsList(p,d):'');h='';
   h+='<div class="sect">'+esc(T('pay_with'))+'</div><div class="list"'+(DESK?' style="margin-top:0"':'')+'>';
@@ -1030,9 +1073,10 @@ function giftResultScreen(kind,u,code,months){
   var h='';
   if(kind==='ok'){
     var days=u.gift_days||0;
+    var okNote=(u.gift_expired||days<1)?T('gift_ok_bs'):T('gift_ok_keep',days+' '+daysW(days));
     h='<div class="card center" style="margin-top:18px"><div class="h2">'+esc(T('gift_ok'))+'</div>'+
       '<div class="hint" style="font-size:15px;color:var(--text)">'+esc(T('gift_ok_plan',u.plan_name,u.final_date))+'</div>'+
-      '<div class="hint" style="color:var(--text)">'+esc(T('gift_ok_keep',days+' '+daysW(days)))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(okNote)+'</div>'+
       '<div class="hint">'+esc(T('gift_ok_charge',rub(u.cost_kopecks),rub(u.balance_kopecks)))+'</div>'+
       '<button class="btn" style="margin-top:12px" onclick="refresh().then(function(){go(\'connect\')},goHome)">'+esc(T('gift_done'))+'</button>'+
       '<button class="btn ghost" style="margin-top:8px" onclick="refresh().then(goHome,goHome)">'+esc(T('home'))+'</button></div>';
@@ -1043,8 +1087,9 @@ function giftResultScreen(kind,u,code,months){
       (STATE.menu&&STATE.menu.topup_on?'<button class="btn" style="margin-top:12px" onclick="go(\'wallet\')">'+esc(T('gift_topup'))+'</button>':'')+
       '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
   }else{
+    var failedBody=u.gift_expired?T('gift_failed_late'):T('gift_failed_body',u.gift_until_short||'');
     h='<div class="card" style="margin-top:18px"><div class="h2">'+esc(T('gift_failed'))+'</div>'+
-      '<div class="hint" style="color:var(--text)">'+esc(T('gift_failed_body',u.gift_until_short||''))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(failedBody)+'</div>'+
       '<button class="btn" style="margin-top:12px" onclick="giftRetryCheckout(\''+jsq(code)+'\','+months+')">'+esc(T('gift_retry'))+'</button>'+
       '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
   }
@@ -1069,7 +1114,7 @@ function payTabGo(w,url){
 async function pay(code,months,method,el,shown,pack){
   haptic();busy(el,true);
   var pObj=planBy(code);
-  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack&&!(pObj&&isTraffic(pObj)));
+  var giftBal=!!(method==='balance'&&giftMode()&&!pack&&!(pObj&&isTraffic(pObj)));
   var tab=(method==='balance'||method==='p2p')?null:payTab();
   if(giftBal){
     view('<div class="card center" style="margin-top:18px"><div class="spin"></div><div class="h2" style="margin-top:14px">'+esc(T('gift_wait'))+'</div><div class="hint">'+esc(T('gift_wait_note'))+'</div></div>');

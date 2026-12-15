@@ -161,7 +161,7 @@ func (a *App) showPlans(ctx context.Context, chatID int64) {
 	if own := a.ownLinkPlan(ctx, a.userPlanCode(ctx, chatID)); own != nil {
 		plans = append(plans, *own)
 	}
-	if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active && len(plans) > 0 {
+	if gift := a.giftUpgradeInfo(ctx, chatID); (gift.Active || gift.Expired) && len(plans) > 0 {
 		a.showGiftStorefront(ctx, chatID, plans, gift)
 		return
 	}
@@ -519,7 +519,7 @@ func (a *App) onMethod(ctx context.Context, chatID int64, val string) {
 	}
 	switch val {
 	case "bal":
-		if a.giftUpgradeInfo(ctx, chatID).Active {
+		if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active || gift.Expired {
 			a.sendKB(ctx, chatID, giftUpgradeWaiting(a.lang(chatID)), nil)
 		}
 		a.payFromBalance(ctx, chatID)
@@ -1742,12 +1742,12 @@ func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months
 		}
 	}
 	extraDays := switchCredit(prevSnap, prevExpire, snap)
-	if giftQuote.Active {
+	if giftQuote.Active || giftQuote.Expired {
 		extraDays = 0
 	}
 	snap.SwitchDays = extraDays
 	limits.FromNow = prevSnap.IsTraffic()
-	if giftQuote.Active {
+	if (giftQuote.Active || giftQuote.Expired) && !giftQuote.FinalExpireAt.IsZero() {
 		limits.ExpireAt = giftQuote.FinalExpireAt.Format(time.RFC3339)
 	}
 	if extraDays != 0 {

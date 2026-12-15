@@ -45,6 +45,7 @@ func giftUpgradeTestApp(t *testing.T, panel *giftActivationPanel) (*App, *fakeMs
 	client := remnawave.New(model.PanelConfig{BaseURL: panel.serve(t).URL})
 	client.SetEmailResolver(a.panelEmailFor)
 	client.SetAccountEmail(a.accountEmailFor)
+	client.SetNow(a.serverNow)
 	a.mu.Lock()
 	a.panel = client
 	a.botCfg.Trial.Enabled = true

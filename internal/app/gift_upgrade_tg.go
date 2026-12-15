@@ -64,7 +64,7 @@ func (a *App) showGiftStorefront(ctx context.Context, chatID int64, plans []mode
 	lang := a.lang(chatID)
 	months := a.giftDefaultMonths(plans)
 	text := "<b>" + giftUpgradeStorefrontTitle(lang) + "</b>\n\n" +
-		html.EscapeString(giftUpgradeKeepTerms(lang, gift.RemainingDays, months)) + "\n\n" +
+		html.EscapeString(giftUpgradeStorefrontTerms(lang, gift, months)) + "\n\n" +
 		html.EscapeString(giftUpgradeStorefrontNote(lang))
 	var rows [][]models.InlineKeyboardButton
 	cur := a.pricing().Currency
@@ -109,7 +109,7 @@ func (a *App) giftConfirmText(lang string, t giftUpgradeTerms, months int, balan
 	b.WriteString(periodLabel + ": " + giftMonthsPhrase(lang, months) + "\n")
 	b.WriteString(untilLabel + ": " + formatGiftUpgradeDate(t.Quote.FinalExpireAt, lang) + "\n")
 	b.WriteString(payLabel + ": " + kopecksToRub(t.PriceK) + " ₽\n\n")
-	b.WriteString(html.EscapeString(giftUpgradeKeepTerms(lang, t.Quote.RemainingDays, months)) + "\n\n")
+	b.WriteString(html.EscapeString(giftUpgradeStorefrontTerms(lang, t.Quote, months)) + "\n\n")
 	b.WriteString(html.EscapeString(giftUpgradeNewTrafficLine(lang, t.TrafficGB, t.Devices)) + "\n")
 	if lang == model.LangEN {
 		b.WriteString(fmt.Sprintf("%s: %s ₽", balanceLabel, kopecksToRub(balanceK)))
@@ -129,13 +129,20 @@ func (a *App) sendGiftUpgradeSuccess(ctx context.Context, chatID int64, t giftUp
 	}
 	text := "<b>" + giftUpgradeSuccessTitle(lang) + "</b>\n\n" +
 		html.EscapeString(giftUpgradeSuccessPlanLine(lang, t.PlanName, formatGiftUpgradeDate(final, lang))) + "\n\n" +
-		html.EscapeString(giftUpgradeSuccessKeep(lang, t.Quote.RemainingDays)) + "\n\n" +
+		html.EscapeString(giftUpgradeSuccessNote(lang, t.Quote)) + "\n\n" +
 		html.EscapeString(giftUpgradeSuccessChargeLine(lang, costK, balanceK))
 	rows := [][]models.InlineKeyboardButton{
 		{btn(btnTextGiftConnect(lang), cbGift+":sub")},
 		homeRow(lang),
 	}
 	a.sendKB(ctx, chatID, text, rows)
+}
+
+func giftUpgradeSuccessNote(lang string, q giftUpgradeQuote) string {
+	if q.Expired {
+		return giftUpgradeLateSuccess(lang)
+	}
+	return giftUpgradeSuccessKeep(lang, q.RemainingDays)
 }
 
 func btnTextGiftConnect(lang string) string {
@@ -164,9 +171,12 @@ func (a *App) sendGiftUpgradeInsufficient(ctx context.Context, chatID int64, t g
 
 func (a *App) sendGiftUpgradeFailed(ctx context.Context, chatID int64, s *sale, t giftUpgradeTerms) {
 	lang := a.lang(chatID)
-	until := formatGiftUpgradeShortDate(t.Quote.ExpireAt, lang)
+	body := giftUpgradeLateFailedBody(lang)
+	if !t.Quote.Expired {
+		body = giftUpgradeFailedBody(lang, formatGiftUpgradeShortDate(t.Quote.ExpireAt, lang))
+	}
 	text := "<b>" + giftUpgradeFailedTitle(lang) + "</b>\n\n" +
-		html.EscapeString(giftUpgradeFailedBody(lang, until))
+		html.EscapeString(body)
 	code := s.planCode()
 	retry := "plb:" + code + ":" + strconv.Itoa(s.Months)
 	rows := [][]models.InlineKeyboardButton{
