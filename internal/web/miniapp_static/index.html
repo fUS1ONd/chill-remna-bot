@@ -1859,11 +1859,11 @@ async function openAccount(){
       doneSub+='<div class="hint" style="margin-top:8px">До '+esc(giftUntilText(s))+'</div>';
       if(s.traffic_ok){
         var used=Number(s.traffic_used)||0,lim=Number(s.traffic_limit)||0;
-        doneSub+='<div class="hint">'+esc('Осталось '+(lim>0?gbNum(Math.max(0,lim-used))+' из '+gbNum(lim)+' ГБ':gbText(used)))+'</div>';
+        doneSub+='<div class="hint">'+esc(lim>0?'Осталось '+gbNum(Math.max(0,lim-used))+' из '+gbNum(lim)+' ГБ':'Безлимит')+'</div>';
       }
       var bd=giftDevicesText(s);
       if(bd!=='')doneSub+='<div class="hint">'+esc('Подключено устройств — '+bd)+'</div>';
-      if(s.gift)doneSub+='<div class="hint">Обычные серверы без обхода белых списков.</div>';
+      if(s.gift&&s.gift.active)doneSub+='<div class="hint">Обычные серверы без обхода белых списков.</div>';
     }
     h+='<div class="sec-title">'+IC.bolt+'Telegram</div><div class="card"><b>Telegram привязан</b>'+doneSub+
       '<button class="btn" style="margin-top:12px" onclick="openConnect()">'+IC.download+'Подключить VPN</button></div>';
@@ -1939,9 +1939,11 @@ window.onTGBind=async function(body){
       boot().then(function(){if(TOKEN)openAccount();});
       return;
     }
+    if(STATE.bindState!=='waiting')return;
     STATE.bindState='error';if(PAGE==='account')openAccount();
     toast('Не удалось привязать','err');
   }catch(e){
+    if(STATE.bindState!=='waiting')return;
     STATE.bindState='error';if(PAGE==='account')openAccount();
     haptic('err');toast(e.message||'Не удалось привязать','err');
   }

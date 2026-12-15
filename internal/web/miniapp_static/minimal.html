@@ -440,7 +440,7 @@ var L={ru:{
  bind_tg:'Привязать Telegram',bind_text:'В боте появится ваша подписка. Ссылка для подключения останется прежней.',bind_ok:'Telegram привязан',bind_fail:'Не удалось привязать',
  bind_wait_title:'Ждём подтверждения',bind_wait_text:'Подтвердите привязку в Telegram. Подписка в кабинете продолжает работать.',bind_cancel:'Отменить',
  bind_err_title:'Telegram не привязан',bind_err_text:'Подписка осталась в кабинете. Попробуйте привязать Telegram ещё раз.',bind_retry:'Попробовать снова',my_sub:'Моя подписка',
- gift_sub_title:'🎁 Подарочная подписка',gift_until:'До',gift_traffic:'Осталось %s из %s ГБ',gift_devices:'Подключено устройств — %s',gift_nowl:'Обычные серверы без обхода белых списков.',connect_vpn:'Подключить VPN',
+ bind_gift_until:'До',gift_traffic:'Осталось %s из %s ГБ',gift_devices:'Подключено устройств — %s',
  pass_change:'Сменить пароль',pass_old:'Текущий пароль',pass_new:'Новый пароль (мин. 8)',pass_new2:'Новый пароль ещё раз',pass_note:'Все остальные входы в аккаунт будут завершены.',
  pass_fill:'Заполните все поля',pass_mismatch:'Пароли не совпадают',pass_short:'Пароль слишком короткий',pass_ok:'Пароль изменён',
  logout:'Выйти',logout_hint:'Завершить вход в кабинет на этом устройстве. Подписка и баланс останутся.',login:'Вход',login_text:'Войдите через Telegram или по почте.',via_tg:'Через Telegram',tg_sign_in:'Войти через Telegram',tg_fail:'Не удалось войти через Telegram',tg_off:'Вход через Telegram сейчас недоступен',via_email:'По почте',password:'Пароль',
@@ -516,7 +516,7 @@ var L={ru:{
  bind_tg:'Link Telegram',bind_text:'After linking, the bot will show your subscription. The connection link stays the same.',bind_ok:'Telegram linked',bind_fail:'Could not link',
  bind_wait_title:'Waiting for confirmation',bind_wait_text:'Confirm the link in Telegram. The subscription in the cabinet keeps working.',bind_cancel:'Cancel',
  bind_err_title:'Telegram not linked',bind_err_text:'Your subscription is still in the cabinet. Try linking Telegram again.',bind_retry:'Try again',my_sub:'My subscription',
- gift_sub_title:'🎁 Gift subscription',gift_until:'Until',gift_traffic:'Left: %s of %s GB',gift_devices:'Connected devices — %s',gift_nowl:'Standard servers without whitelist bypass.',connect_vpn:'Connect VPN',
+ bind_gift_until:'Until',gift_traffic:'Left: %s of %s GB',gift_devices:'Connected devices — %s',
  pass_change:'Change password',pass_old:'Current password',pass_new:'New password (min. 8)',pass_new2:'Repeat new password',pass_note:'All other sign-ins will be ended.',
  pass_fill:'Fill in all fields',pass_mismatch:'Passwords do not match',pass_short:'Password is too short',pass_ok:'Password changed',
  logout:'Sign out',logout_hint:'Sign out of the cabinet on this device. Your subscription and balance stay.',login:'Sign in',login_text:'Sign in with Telegram or email.',via_tg:'With Telegram',tg_sign_in:'Sign in with Telegram',tg_fail:'Could not sign in with Telegram',tg_off:'Telegram sign-in is unavailable right now',via_email:'With email',password:'Password',
@@ -1648,13 +1648,13 @@ SCREENS.account=async function(){
     var ds=STATE.sub||{},details='';
     if(ds.active){
       var du=Number(ds.traffic_used)||0,dl=Number(ds.traffic_limit)||0;
-      details+='<div class="hint" style="margin-top:8px">'+esc(T('gift_until'))+' '+esc(ds.gift_until||ds.expire_at||'')+'</div>';
+      details+='<div class="hint" style="margin-top:8px">'+esc(T('bind_gift_until'))+' '+esc(ds.gift_until||ds.expire_at||'')+'</div>';
       if(ds.traffic_ok)details+='<div class="hint">'+esc(dl>0?T('gift_traffic',gbN(Math.max(0,dl-du)),gbN(dl)):T('traffic_unl'))+'</div>';
-      if(ds.devices_ok)details+='<div class="hint">'+esc(T('gift_devices',ds.has_limit?((Number(ds.devices_used)||0)+' из '+ds.device_limit):String(Number(ds.devices_used)||0)))+'</div>';
-      if(ds.gift)details+='<div class="hint">'+esc(T('gift_nowl'))+'</div>';
+      if(ds.devices_ok)details+='<div class="hint">'+esc(T('gift_devices',ds.has_limit?((Number(ds.devices_used)||0)+' '+T('gift_of')+' '+ds.device_limit):String(Number(ds.devices_used)||0)))+'</div>';
+      if(ds.gift&&ds.gift.active)details+='<div class="hint">'+esc(T('gift_servers_note'))+'</div>';
     }
     h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="t" style="font-weight:650">'+esc(T('bind_ok'))+'</div>'+details+
-      '<button class="btn" style="margin-top:12px" onclick="go(\'connect\')">'+IC.download+esc(T('connect_vpn'))+'</button></div>';
+      '<button class="btn" style="margin-top:12px" onclick="go(\'connect\')">'+IC.download+esc(T('gift_done'))+'</button></div>';
   }
   var hl=h;h='';
   if(a.has_password)h+='<div class="sect">'+esc(T('pass_change'))+'</div><div class="card flat stack" style="margin-top:0"><input id="pw0" class="field" type="password" autocomplete="current-password" placeholder="'+esc(T('pass_old'))+'"><input id="pw1" class="field" type="password" autocomplete="new-password" placeholder="'+esc(T('pass_new'))+'"><input id="pw2" class="field" type="password" autocomplete="new-password" placeholder="'+esc(T('pass_new2'))+'"><button class="btn" onclick="changePass(this)">'+esc(T('save'))+'</button><div class="hint">'+esc(T('pass_note'))+'</div></div>';
@@ -1700,8 +1700,9 @@ window.onTGBind=function(body){
   STATE.bindState='waiting';if(CUR&&CUR.name==='account')rerender();
   post('/api/cabinet/tg/bind',body).then(function(r){
     if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);haptic('ok');toast(T('bind_ok'),'ok');STATE.acct=null;STATE.bindState='done';boot().then(function(){if(TOKEN)go('account');});return;}
+    if(STATE.bindState!=='waiting')return;
     STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(T('bind_fail'),'err');
-  }).catch(function(e){STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(e.message||T('bind_fail'),'err');});
+  }).catch(function(e){if(STATE.bindState!=='waiting')return;STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(e.message||T('bind_fail'),'err');});
 };
 async function changePass(el){
   var v=function(i){var e=document.getElementById(i);return e?e.value:'';};
