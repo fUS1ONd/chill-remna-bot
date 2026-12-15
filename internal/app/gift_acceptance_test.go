@@ -158,9 +158,9 @@ func TestGiftAcceptance_BatchEndToEnd(t *testing.T) {
 		a.handleCallback(ctx, cb(admin, "acc:gift"))
 		for _, bad := range []string{"0", "-2", "abc"} {
 			a.handleMessage(ctx, msgText(admin, bad))
-			invs, _ := st.ListInvites(ctx)
-			if len(invs) != 0 {
-				t.Fatalf("неверное количество %q создало подарки: %d", bad, len(invs))
+			invs, err := st.ListInvites(ctx)
+			if err != nil || len(invs) != 0 {
+				t.Fatalf("неверное количество %q создало подарки: len=%d err=%v", bad, len(invs), err)
 			}
 		}
 
@@ -210,8 +210,8 @@ func TestGiftAcceptance_BatchEndToEnd(t *testing.T) {
 		if !strings.Contains(copiedText, blocks[2].tg) || !strings.Contains(copiedText, blocks[2].web) {
 			t.Fatalf("повторное копирование № 002 не вернуло пару из TXT:\n%s", copiedText)
 		}
-		if allInvs, _ := st.ListInvites(ctx); len(allInvs) != 3 {
-			t.Fatalf("повторное копирование изменило число подарков: %d", len(allInvs))
+		if allInvs, err := st.ListInvites(ctx); err != nil || len(allInvs) != 3 {
+			t.Fatalf("повторное копирование изменило число подарков: len=%d err=%v", len(allInvs), err)
 		}
 
 		// 3. Подарок №1: предпросмотр (TG + веб в обеих темах) без активации, затем отзыв владельцем.
@@ -372,8 +372,8 @@ func TestGiftAcceptance_BatchEndToEnd(t *testing.T) {
 		if statusUnv != http.StatusForbidden {
 			t.Fatalf("ожидался 403 до подтверждения почты, получено %d", statusUnv)
 		}
-		if inv3, _ := st.GetInvite(ctx, code3); inv3 == nil || inv3.GiftState != model.GiftStateAvailable {
-			t.Fatalf("подарок №3 изменился до подтверждения почты: %+v", inv3)
+		if inv3, err := st.GetInvite(ctx, code3); err != nil || inv3 == nil || inv3.GiftState != model.GiftStateAvailable {
+			t.Fatalf("подарок №3 изменился до подтверждения почты: %+v err=%v", inv3, err)
 		}
 
 		giftWebActivateVerify(t, a, env.mail, env.base, email3)
@@ -405,9 +405,7 @@ func TestGiftAcceptance_BatchEndToEnd(t *testing.T) {
 		if tok3Bound == "" {
 			t.Fatalf("привязка Telegram не вернула новый токен: %v", bindResp)
 		}
-		if stOld, _ := giftHTTPJSON(t, http.MethodGet, env.base+"/api/cabinet/account", tok3, "", 0); stOld == http.StatusOK {
-			t.Fatal("прежний токен почтового аккаунта не отозван после привязки")
-		}
+		giftHTTPJSON(t, http.MethodGet, env.base+"/api/cabinet/account", tok3, "", http.StatusUnauthorized)
 
 		// В панели ровно 2 пользователя (uid2 и uid3) — дубль для uid3 не создан;
 		// срок, расход, устройства и сквады без БС сохранились.
@@ -480,8 +478,8 @@ func TestGiftAcceptance_BatchEndToEnd(t *testing.T) {
 		if res := a.ActivateGift(ctx, uid3, extraCode); res.Outcome != GiftCheckSubscribed {
 			t.Fatalf("новый подарок после истёкшего не отклонён по истории: %+v", res)
 		}
-		if invExtra, _ := st.GetInvite(ctx, extraCode); invExtra == nil || invExtra.GiftState != model.GiftStateAvailable || invExtra.Used != 0 {
-			t.Fatalf("отказ по новому подарку израсходовал его: %+v", invExtra)
+		if invExtra, err := st.GetInvite(ctx, extraCode); err != nil || invExtra == nil || invExtra.GiftState != model.GiftStateAvailable || invExtra.Used != 0 {
+			t.Fatalf("отказ по новому подарку израсходовал его: %+v err=%v", invExtra, err)
 		}
 
 		// Поздняя покупка с баланса через витрину: срок начинается от покупки,
@@ -521,11 +519,11 @@ func TestGiftAcceptance_BatchEndToEnd(t *testing.T) {
 // восстановления после сбоев панели (тикет 06) через веб-активацию (тикет 08)
 // и отказ при повторном подарке связанному аккаунту без расходования кода.
 func TestGiftAcceptance_NegativeAndRecovery(t *testing.T) {
-	giftExternalEachDB(t, func(t *testing.T, open func() storage.Storage) {
-		ctx := context.Background()
-		now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
 
-		t.Run("recovery_06_with_web_08", func(t *testing.T) {
+	t.Run("recovery_06_with_web_08", func(t *testing.T) {
+		giftExternalEachDB(t, func(t *testing.T, open func() storage.Storage) {
 			st := open()
 			env := newGiftAcceptanceEnv(t, st, now)
 			a, panel := env.app, env.panel
@@ -544,8 +542,8 @@ func TestGiftAcceptance_NegativeAndRecovery(t *testing.T) {
 			if resFail["outcome"] == GiftOutcomeActivated {
 				t.Fatalf("активация прошла при 500 от панели: %v", resFail)
 			}
-			if inv, _ := st.GetInvite(ctx, codeRefuse); inv == nil || inv.GiftState != model.GiftStateAvailable || inv.Used != 0 {
-				t.Fatalf("сбой до записи не освободил подарок: %+v", inv)
+			if inv, err := st.GetInvite(ctx, codeRefuse); err != nil || inv == nil || inv.GiftState != model.GiftStateAvailable || inv.Used != 0 {
+				t.Fatalf("сбой до записи не освободил подарок: %+v err=%v", inv, err)
 			}
 
 			panel.setWriteStatus(0)
@@ -596,8 +594,10 @@ func TestGiftAcceptance_NegativeAndRecovery(t *testing.T) {
 				t.Fatalf("сверка продлила срок повторно: %q, ждали исходный %q", puDrop.ExpireAt, wantExpire)
 			}
 		})
+	})
 
-		t.Run("repeat_gift_to_linked_account", func(t *testing.T) {
+	t.Run("repeat_gift_to_linked_account", func(t *testing.T) {
+		giftExternalEachDB(t, func(t *testing.T, open func() storage.Storage) {
 			st := open()
 			env := newGiftAcceptanceEnv(t, st, now)
 			a, fm := env.app, env.fm
