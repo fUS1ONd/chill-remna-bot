@@ -16,7 +16,7 @@ type GiftPreviewDTO struct {
 	Invite bool `json:"invite,omitempty"`
 }
 
-// GiftActivateDTO — ответ попытки активации подарка из веб-кабинета.
+// GiftActivateDTO — ответ активации подарка из веб-кабинета.
 type GiftActivateDTO struct {
 	State string `json:"state,omitempty"`
 	// Outcome — исход общей операции активации (GiftOutcome*/GiftCheck* или

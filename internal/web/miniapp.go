@@ -82,8 +82,8 @@ type MiniProvider interface {
 	// открыт только ограниченный путь: статус, повтор письма, подтверждение и
 	// активация подарка. Полный кабинет это не открывает.
 	GiftEntryAllowed(ctx context.Context, tgID int64) bool
-	// CabinetGiftActivate — попытка активации подарка из веб-кабинета:
-	// проверяет состояние подарка и подтверждённую почту.
+	// CabinetGiftActivate — активация подарка из веб-кабинета поверх общей
+	// операции выдачи: проверяет подтверждённую почту, срок, право и историю.
 	CabinetGiftActivate(ctx context.Context, tgID int64, code string) GiftActivateDTO
 	// WebUI — выбранный дизайн и брендирование страниц.
 	WebUI() WebUIDTO

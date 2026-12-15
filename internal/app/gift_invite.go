@@ -182,10 +182,7 @@ func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) 
 		Verified: true,
 	}
 	switch res.Outcome {
-	case GiftOutcomeActivated:
-		dto.State = model.GiftStatusActivated
-		dto.Until = formatGiftDeadline(res.ExpireAt)
-	case GiftOutcomeAlreadyOwn:
+	case GiftOutcomeActivated, GiftOutcomeAlreadyOwn:
 		dto.State = model.GiftStatusActivated
 		dto.Until = formatGiftDeadline(res.ExpireAt)
 	case GiftOutcomeChecking:
