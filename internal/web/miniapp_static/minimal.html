@@ -452,7 +452,7 @@ var L={ru:{
  plan_link_fail:'Тариф по этой ссылке недоступен',per_month:'%s / мес',
  gift_choose:'Выберите тариф',gift_confirm:'Проверьте покупку',gift_plan:'Тариф',gift_period:'Срок',gift_until:'Действует до',gift_to_pay:'К оплате',
  gift_note:'После оплаты вы получите полный пакет трафика.',gift_pay:'Оплатить с баланса · %s',gift_back_plans:'Назад к тарифам',
- gift_new:'%s нового трафика · до %s',gift_balance:'На балансе %s',gift_wait:'Проверяем оплату…',gift_wait_note:'Повторно платить не нужно.',
+ gift_new_gb:'%s ГБ нового трафика',gift_new_unl:'Безлимитный трафик',gift_up_to_1:'до %s устройства',gift_up_to_n:'до %s устройств',gift_balance:'На балансе %s',gift_wait:'Проверяем оплату…',gift_wait_note:'Повторно платить не нужно.',
  gift_short:'Не хватает %s',gift_short_body:'На балансе %s. Тариф «%s» стоит %s.',gift_short_note:'Пополнение само по себе не подключает тариф.',
  gift_topup:'Пополнить баланс',gift_failed:'Оплата не прошла',gift_failed_body:'Деньги не списаны. Подарок продолжает действовать до %s.',
  gift_retry:'Попробовать снова',gift_ok:'✅ Тариф подключён',gift_ok_plan:'«%s» действует до %s.',
@@ -519,7 +519,7 @@ var L={ru:{
  plan_link_fail:'The plan from this link is unavailable',per_month:'%s / mo',
  gift_choose:'Choose a plan',gift_confirm:'Review your purchase',gift_plan:'Plan',gift_period:'Term',gift_until:'Active until',gift_to_pay:'To pay',
  gift_note:'After payment you will receive the full traffic package.',gift_pay:'Pay from balance · %s',gift_back_plans:'Back to plans',
- gift_new:'%s of new traffic · up to %s',gift_balance:'Balance %s',gift_wait:'Checking payment…',gift_wait_note:'No need to pay again.',
+ gift_new_gb:'%s GB of new traffic',gift_new_unl:'Unlimited new traffic',gift_up_to_1:'up to %s device',gift_up_to_n:'up to %s devices',gift_balance:'Balance %s',gift_wait:'Checking payment…',gift_wait_note:'No need to pay again.',
  gift_short:'Short by %s',gift_short_body:'Balance %s. The «%s» plan costs %s.',gift_short_note:'A top-up alone does not activate the plan.',
  gift_topup:'Top up balance',gift_failed:'Payment failed',gift_failed_body:'No money was charged. The gift remains active until %s.',
  gift_retry:'Try again',gift_ok:'✅ Plan activated',gift_ok_plan:'«%s» is active until %s.',
@@ -668,7 +668,8 @@ var SECTS={traffic:'home',packpay:'home',home:'home',plans:'plans',plan:'plans',
 // К списку тарифов с экрана тарифа: пришли из списка — просто назад, иначе
 // список встаёт на место тарифа, и «Назад» в нём ведёт туда же, куда вёл бы.
 function toPlans(){var t=STACK[STACK.length-1];if(t&&t.name==='plans'){goBack();return;}go('plans',undefined,{replace:true});}
-function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1&&!(STATE.gift&&STATE.gift.active)){go('plan',{code:STATE.plans[0].code});return;}go(name);}
+function giftPlansActive(){return !!(STATE.gift&&STATE.gift.active&&STATE.plans.some(function(p){return !isTraffic(p);}));}
+function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1&&!giftPlansActive()){go('plan',{code:STATE.plans[0].code});return;}go(name);}
 function renderSide(on){
   var side=document.getElementById('side');if(!side)return;
   document.body.classList.toggle('noside',!on);
@@ -747,9 +748,10 @@ function giftLine(d){
   return dv?gb+' · '+dv:gb;
 }
 function giftNewLine(d){
-  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' '+T('gb')):T('traffic_unl');
-  var dv=(d&&d.devices>0)?(d.devices+' '+T('dev5')):T('dev_unl');
-  return T('gift_new',gb,dv);
+  var tr=(d&&d.traffic_gb>0)?T('gift_new_gb',d.traffic_gb):T('gift_new_unl');
+  var n=(d&&d.devices>0)?d.devices:0;
+  var dv=n>0?plural(n,T('gift_up_to_1',n),T('gift_up_to_n',n),T('gift_up_to_n',n)):(d&&d.devices_unlim?T('dev_unl'):'');
+  return dv?tr+' · '+dv:tr;
 }
 function giftTermsFor(d){
   return (d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';
@@ -902,7 +904,7 @@ function whatsList(p,d){
 
 /* ---------- тарифы ---------- */
 function openPlans(){
-  if(STATE.gift&&STATE.gift.active){go('plans');return;}
+  if(giftPlansActive()){go('plans');return;}
   if(STATE.plans.length===1){go('plan',{code:STATE.plans[0].code});return;}
   go('plans');
 }
@@ -913,7 +915,7 @@ function openRenew(){
   openPlans();
 }
 SCREENS.plans=function(){
-  if(STATE.gift&&STATE.gift.active){view(giftStorefrontHTML());return;}
+  if(giftPlansActive()){view(giftStorefrontHTML());return;}
   var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('plans'))+'</div><div class="plans-grid dwide">';
   if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
   h+=planCards();
@@ -974,7 +976,7 @@ SCREENS.plan=function(a){
 function pickDur(code,m){haptic();CUR.arg.months=m;rerender();}
 function toCheckout(code,months){
   var p=planBy(code);if(!p)return;
-  if(!(STATE.gift&&STATE.gift.active)&&!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
+  if(!(STATE.gift&&STATE.gift.active&&!isTraffic(p))&&!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
   if(STATE.menu.legal_accept&&legalDocs().length){go('legalgate',{code:code,months:months});return;}
   go('checkout',{code:code,months:months});
 }
@@ -1066,7 +1068,8 @@ function payTabGo(w,url){
 }
 async function pay(code,months,method,el,shown,pack){
   haptic();busy(el,true);
-  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack);
+  var pObj=planBy(code);
+  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack&&!(pObj&&isTraffic(pObj)));
   var tab=(method==='balance'||method==='p2p')?null:payTab();
   if(giftBal){
     view('<div class="card center" style="margin-top:18px"><div class="spin"></div><div class="h2" style="margin-top:14px">'+esc(T('gift_wait'))+'</div><div class="hint">'+esc(T('gift_wait_note'))+'</div></div>');
@@ -1080,7 +1083,7 @@ async function pay(code,months,method,el,shown,pack){
       else{toast(r.error||T('pay_fail'),'err');giftRetryCheckout(code,months);}
       return;
     }
-    if(giftBal){
+    if(giftBal&&!(r.ok&&(r.sub_url||r.done))){
       toast(r.error||T('pay_fail'),'err');
       giftRetryCheckout(code,months);
       return;

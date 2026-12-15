@@ -882,9 +882,10 @@ function giftLine(d){
   return dv?gb+' · '+dv:gb;
 }
 function giftNewLine(d){
-  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' ГБ'):'Безлимит';
-  var dv=(d&&d.devices>0)?(d.devices+' устройств'):'без лимита устройств';
-  return gb+' нового трафика · до '+dv;
+  var tr=(d&&d.traffic_gb>0)?(d.traffic_gb+' ГБ нового трафика'):'Безлимитный трафик';
+  var n=(d&&d.devices>0)?d.devices:0;
+  var dv=n>0?('до '+n+' '+((n%10===1&&n%100!==11)?'устройства':'устройств')):(d&&d.devices_unlim?'без лимита устройств':'');
+  return dv?tr+' · '+dv:tr;
 }
 function giftTermsFor(d){return (d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';}
 function renderGiftStorefront(){
@@ -1315,7 +1316,8 @@ function payTab(){if(!WEB)return null;try{var w=window.open('','_blank');if(w){t
 function payTabGo(w,u){if(!w||w.closed||!/^(https?:|tg:)/i.test(String(u||'')))return false;try{w.location.href=u;return true;}catch(e){return false;}}
 async function pay(plan,months,method,el,shownPrice,pack){
   haptic('tap');busy(el,true);
-  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack);
+  var pObj=planByCode(plan);
+  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack&&!(pObj&&isTraffic(pObj)));
   var tab=(method==='balance'||method==='p2p')?null:payTab();
   if(giftBal){view('<div class="stagger"><div class="card center" style="margin-top:18px"><div class="title">Проверяем оплату…</div><div class="hint">Повторно платить не нужно.</div></div></div>',null);}
   // p2p_inapp: реквизиты перевода и чек принимаются прямо здесь, а не в чате.
@@ -1327,7 +1329,7 @@ async function pay(plan,months,method,el,shownPrice,pack){
       else{toast(r.error||'Не удалось оплатить','err');giftRetryCheckout(plan,months);}
       return;
     }
-    if(giftBal){
+    if(giftBal&&!(r.ok&&(r.sub_url||r.done))){
       toast(r.error||'Не удалось оплатить','err');
       giftRetryCheckout(plan,months);
       return;
