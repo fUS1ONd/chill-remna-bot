@@ -16,6 +16,17 @@ type GiftPreviewDTO struct {
 	Invite bool `json:"invite,omitempty"`
 }
 
+// GiftActivateDTO — ответ попытки активации подарка из веб-кабинета.
+type GiftActivateDTO struct {
+	State    string `json:"state,omitempty"`
+	Deadline string `json:"deadline,omitempty"`
+	// Verified — почта аккаунта подтверждена (условие веб-активации).
+	Verified bool `json:"verified,omitempty"`
+	// Pending — проверка пройдена, но выдача VPN относится к тикету 08.
+	Pending bool   `json:"pending,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
 // handleCabinetGift отдаёт состояние подарка по ?inv=<код>. Ручка публичная:
 // страницу открывают до входа. Код не логируется.
 func (s *Server) handleCabinetGift(w http.ResponseWriter, r *http.Request) {
@@ -32,4 +43,39 @@ func (s *Server) handleCabinetGift(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.mini.GiftPreview(ctx, code))
+}
+
+// handleCabinetGiftActivate — авторизованная попытка активировать подарок в
+// веб-кабинете. Сервер сам проверяет сессию, подтверждённую почту и состояние
+// подарка; неподтверждённая почта получает отказ и не расходует подарок.
+func (s *Server) handleCabinetGiftActivate(w http.ResponseWriter, r *http.Request) {
+	id, web, ok := s.miniGuard(w, r)
+	if !ok {
+		return
+	}
+	if !web {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "только для веб-кабинета"})
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+		Inv  string `json:"inv"`
+	}
+	if !cabinetJSON(r, &req) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		code = strings.TrimSpace(req.Inv)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	dto := s.mini.CabinetGiftActivate(ctx, id, code)
+	w.Header().Set("Cache-Control", "no-store")
+	if dto.Error != "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": dto.Error})
+		return
+	}
+	writeJSON(w, http.StatusOK, dto)
 }

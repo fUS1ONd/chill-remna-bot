@@ -79,6 +79,7 @@ body.web .top .in{max-width:980px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;margin-top:12px;box-shadow:var(--shadow)}
 .card.flat{box-shadow:none}
 .giftcard .giftp{margin:10px 0 0;color:var(--muted);font-size:14px;line-height:1.55}
+.mail{font-weight:bold;overflow-wrap:anywhere}
 .h1{font-size:26px;font-weight:750;letter-spacing:-.5px;line-height:1.15}
 .h2{font-size:19px;font-weight:700;letter-spacing:-.3px}
 .lbl{font-size:12.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
@@ -371,7 +372,21 @@ var GIFT_UI={
   forgot:'Забыли пароль?',
   webNote:'Подтвердите почту, затем нажмите «Активировать». Вход сам по себе подарок не расходует.',
   feedbackWeb:'Дальше — подтверждение почты и возврат к подарку.',
-  feedbackTelegram:'Дальше — проверка права на подарок и выдача VPN.'
+  feedbackTelegram:'Дальше — проверка права на подарок и выдача VPN.',
+  confirmTitle:'Подтвердите почту',
+  confirmText:'Отправили ссылку на {e}. Откройте её, чтобы вернуться к подарку.',
+  confirmNote:'30 дней начнутся только после активации.',
+  resend:'Отправить письмо ещё раз',
+  sentTitle:'Письмо отправлено',
+  sentText:'Проверьте почту {e} и папку «Спам».',
+  staleTitle:'Ссылка из письма устарела',
+  staleText:'Запросите новое письмо для {e}.',
+  staleNote:'Подарок не использован.',
+  resendNew:'Отправить новое письмо',
+  verified:'Почта подтверждена.',
+  loggedText:'Вы вошли как {e}.',
+  termsReplace:'Подарок заменяет обычный пробный период.',
+  activatePlain:'Активировать'
 };
 
 /* ---------- тексты ---------- */
@@ -1488,25 +1503,72 @@ function giftCardHTML(state,deadline){
   }
   return h+'</div>';
 }
+function giftStateCard(title,body,action){
+  return '<div class="card giftcard"><div class="lbl">🎁 Подарок</div>'+
+    '<h2 class="h2" style="margin-top:8px">'+esc(title)+'</h2>'+body+(action||'')+'</div>';
+}
+function giftMailLine(tpl,email){
+  return String(tpl||'').replace('{e}','<span class="mail">'+esc(email||'')+'</span>');
+}
+function giftTermsHTML(deadline){
+  return '<p class="giftp">'+esc(GIFT_UI.available1)+'</p>'+
+    '<p class="giftp">'+esc(GIFT_UI.termsReplace)+'</p>'+
+    '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+}
 async function renderGiftScreen(dto,code){
   var state=(dto&&dto.state)||'invalid';
   var deadline=(dto&&dto.deadline)||'';
   STACK=[];CUR={name:'gift'};setBack(false);
   var bal=document.getElementById('bal');if(bal){bal.style.display='none';bal.innerHTML='';}
   renderSide(false);
-  var h='<div class="narrow">'+giftCardHTML(state,deadline);
-  if(state==='available'&&!TOKEN){
-    h+='<div class="sect">'+esc(GIFT_UI.viaTelegram)+'</div><div class="card flat" style="margin-top:0"><div class="tgw" id="tglogin" style="margin-top:0"></div></div>'+
-      '<div class="sect">'+esc(GIFT_UI.viaEmail)+'</div><div class="card flat stack" style="margin-top:0">'+
-      '<input id="le" class="field" type="email" autocomplete="email" placeholder="'+esc(GIFT_UI.email)+'">'+
-      '<input id="lp" class="field" type="password" autocomplete="current-password" placeholder="'+esc(GIFT_UI.password)+'">'+
-      '<button class="btn" onclick="cabAuth(\'login\',this)">'+esc(GIFT_UI.signIn)+'</button>'+
-      '<button class="btn sec" onclick="cabAuth(\'register\',this)">'+esc(GIFT_UI.register)+'</button>'+
-      '<button class="btn ghost" onclick="go(\'forgot\')">'+esc(GIFT_UI.forgot)+'</button>'+
-      '<div class="hint">'+esc(GIFT_UI.webNote)+'</div></div>';
-  }else if(state==='available'&&TOKEN){
-    h+='<button class="btn" style="margin-top:12px" onclick="giftWebNext(this)">'+esc(GIFT_UI.activate)+'</button>'+
-      '<div id="giftFeedback" class="hint center"></div>';
+  var acct=null;
+  if(WEB&&TOKEN&&state==='available'){
+    try{acct=await api('/api/cabinet/account');STATE.acct=acct;}
+    catch(e){if(e&&e.status===401){TOKEN=null;store('cab_tok',null);}}
+  }
+  var h='<div class="narrow">';
+  if(WEB&&state==='available'&&TOKEN&&acct){
+    var email=acct.email||'';
+    var just=!!STATE.giftJustVerified;STATE.giftJustVerified=false;
+    if(!acct.email_verified){
+      if(STATE.giftVerifyError){
+        h+=giftStateCard(GIFT_UI.staleTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.staleText,email)+'</p>'+
+          '<p class="giftp muted" style="font-size:12.5px">'+esc(GIFT_UI.staleNote)+'</p>',
+          '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resendNew)+'</button>');
+      }else if(STATE.giftMailSent){
+        h+=giftStateCard(GIFT_UI.sentTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.sentText,email)+'</p>','');
+      }else{
+        h+=giftStateCard(GIFT_UI.confirmTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.confirmText,email)+'</p>'+
+          '<p class="giftp muted" style="font-size:12.5px">'+esc(GIFT_UI.confirmNote)+'</p>',
+          '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resend)+'</button>');
+      }
+    }else{
+      h+=giftStateCard(GIFT_UI.title.available,
+        (just?'<p class="giftp">'+esc(GIFT_UI.verified)+'</p>':'<p class="giftp">'+giftMailLine(GIFT_UI.loggedText,email)+'</p>')+
+        giftTermsHTML(deadline)+
+        '<button class="btn" style="margin-top:12px" onclick="giftActivate(this)">'+esc(GIFT_UI.activatePlain)+'</button>'+
+        '<div id="giftFeedback" class="hint center"></div>','');
+    }
+  }else if(state==='available'){
+    h+=giftCardHTML(state,deadline);
+    if(!TOKEN){
+      h+='<div class="sect">'+esc(GIFT_UI.viaTelegram)+'</div><div class="card flat" style="margin-top:0"><div class="tgw" id="tglogin" style="margin-top:0"></div></div>'+
+        '<div class="sect">'+esc(GIFT_UI.viaEmail)+'</div><div class="card flat stack" style="margin-top:0">'+
+        '<input id="le" class="field" type="email" autocomplete="email" placeholder="'+esc(GIFT_UI.email)+'">'+
+        '<input id="lp" class="field" type="password" autocomplete="current-password" placeholder="'+esc(GIFT_UI.password)+'">'+
+        '<button class="btn" onclick="cabAuth(\'login\',this)">'+esc(GIFT_UI.signIn)+'</button>'+
+        '<button class="btn sec" onclick="cabAuth(\'register\',this)">'+esc(GIFT_UI.register)+'</button>'+
+        '<button class="btn ghost" onclick="go(\'forgot\')">'+esc(GIFT_UI.forgot)+'</button>'+
+        '<div class="hint">'+esc(GIFT_UI.webNote)+'</div></div>';
+    }else{
+      h+='<button class="btn" style="margin-top:12px" onclick="giftWebNext(this)">'+esc(GIFT_UI.activate)+'</button>'+
+        '<div id="giftFeedback" class="hint center"></div>';
+    }
+  }else{
+    h+=giftCardHTML(state,deadline);
   }
   h+='</div>';
   view(h);
@@ -1521,6 +1583,35 @@ async function renderGiftScreen(dto,code){
 function giftWebNext(el){
   var f=document.getElementById('giftFeedback');
   if(f)f.textContent=TOKEN?GIFT_UI.feedbackTelegram:GIFT_UI.feedbackWeb;
+}
+async function giftResend(el){
+  haptic('tap');busy(el,true);
+  try{
+    await post('/api/cabinet/email/verify/send',{});
+    STATE.giftMailSent=true;STATE.giftVerifyError=false;
+    await renderGiftScreen({state:'available'},STATE.giftCode);
+  }catch(e){haptic('err');toast(e.message||T('error'),'err');busy(el,false);}
+}
+async function giftActivate(el){
+  haptic('tap');busy(el,true);
+  try{
+    var r=await post('/api/cabinet/gift/activate',{code:STATE.giftCode||''});
+    if(r&&r.state&&r.state!=='available'){
+      STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
+      await renderGiftScreen(r,STATE.giftCode);return;
+    }
+    var f=document.getElementById('giftFeedback');
+    if(f)f.textContent=GIFT_UI.feedbackTelegram;
+  }catch(e){
+    haptic('err');
+    if(e&&e.status===403&&/почт/i.test(e.message||'')){
+      STATE.acct=null;STATE.giftJustVerified=false;
+      await renderGiftScreen({state:'available'},STATE.giftCode);return;
+    }
+    if(e&&e.status===401)return;
+    toast(e.message||T('error'),'err');
+  }
+  busy(el,false);
 }
 
 /* ---------- вход в кабинет ---------- */
@@ -1616,10 +1707,11 @@ async function boot(){
   try{
     var start='';
     if(WEB){
+      STATE.giftVerifyError=false;STATE.giftMailSent=false;STATE.giftJustVerified=false;
       var q=new URLSearchParams(location.search);
       var gi=giftURLInv();
       var sp=startParams();if(sp)store('cab_start',sp);
-      var vt=q.get('verify');if(vt){dropQuery();try{await post('/api/cabinet/email/verify',{token:vt});toast(T('email_ok'),'ok');}catch(e){toast(e.message||T('link_bad'),'err');}}
+      var vt=q.get('verify');if(vt){dropQuery();try{await post('/api/cabinet/email/verify',{token:vt});STATE.giftJustVerified=true;toast(T('email_ok'),'ok');}catch(e){STATE.giftVerifyError=true;toast(e.message||T('link_bad'),'err');}STATE.acct=null;}
       var rt=q.get('reset');if(rt){dropQuery();openReset(rt);return;}
       if(sp||gi)dropQuery();
       if(!TOKEN)TOKEN=load('cab_tok');
@@ -1632,8 +1724,9 @@ async function boot(){
         var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
         if(!(gdto&&gdto.invite)){
           var st=(gdto&&gdto.state)||'invalid';
-          if(st!=='available'||TOKEN)store('cab_start',null);
+          if(st!=='available')store('cab_start',null);
           STATE.giftCode=giftCode;
+          STATE.giftDeadline=(gdto&&gdto.deadline)||'';
           await renderGiftScreen(gdto||{state:'invalid'},giftCode);
           return;
         }

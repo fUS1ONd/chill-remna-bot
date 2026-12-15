@@ -1954,7 +1954,7 @@ func (s *fakeStore) AccountFootprint(_ context.Context, tgID int64) (storage.Acc
 	if u := s.users[tgID]; u != nil {
 		fp.HasRow = true
 		fp.Active = u.Balance != 0 || u.SubExpireAt != "" || u.TrialUsedAt != "" || u.TermsAcceptedAt != "" ||
-			u.ReferredBy != 0 || u.RefEarned != 0 || u.Whitelisted || u.WebApproved || u.WebDenied || u.P2PApproved
+			u.ReferredBy != 0 || u.RefEarned != 0 || u.Whitelisted || u.WebApproved || u.WebDenied || u.P2PApproved || u.GiftEntry
 	}
 	if fp.Active {
 		return fp, nil
@@ -2043,6 +2043,18 @@ func (s *fakeStore) SetWebDenied(_ context.Context, tgID int64, denied bool) err
 	if s.users != nil && s.users[tgID] != nil {
 		s.users[tgID].WebDenied = denied
 	}
+	return nil
+}
+func (s *fakeStore) SetGiftEntry(_ context.Context, tgID int64, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users == nil {
+		s.users = map[int64]*model.User{}
+	}
+	if s.users[tgID] == nil {
+		s.users[tgID] = &model.User{TelegramID: tgID}
+	}
+	s.users[tgID].GiftEntry = on
 	return nil
 }
 func (s *fakeStore) GetWebUserByEmail(_ context.Context, email string) (*model.WebUser, error) {

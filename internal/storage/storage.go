@@ -133,6 +133,8 @@ type Storage interface {
 	WebUserByPrevID(ctx context.Context, prev int64) (int64, error)
 	SetWebApproved(ctx context.Context, tgID int64, approved bool) error
 	SetWebDenied(ctx context.Context, tgID int64, denied bool) error
+	// SetGiftEntry отмечает аккаунт, пришедший по ссылке подарка.
+	SetGiftEntry(ctx context.Context, tgID int64, on bool) error
 	SetWebUserVerified(ctx context.Context, tgID int64, at string) error
 	SetWebUserPassword(ctx context.Context, tgID int64, hash string) error
 	UserSessEpoch(ctx context.Context, tgID int64) (int, error)
@@ -524,7 +526,7 @@ func (b *base) HasApprovedPurchase(ctx context.Context, telegramID int64) (bool,
 }
 
 func (b *base) GetUser(ctx context.Context, telegramID int64) (*model.User, error) {
-	var approved, blocked int
+	var approved, blocked, giftEntry int
 	var created, username, firstName string
 
 	var terms, trial sql.NullString
@@ -536,15 +538,15 @@ func (b *base) GetUser(ctx context.Context, telegramID int64) (*model.User, erro
 	var snapRaw, bonusRaw string
 	var trialResets, sessEpoch, refOnPay int
 	err := b.db.QueryRowContext(ctx,
-		"SELECT username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay FROM users WHERE telegram_id = "+b.ph(1), telegramID).
-		Scan(&username, &firstName, &approved, &blocked, &created, &terms, &trial, &subExp, &notifyKind, &notifySent, &balance, &referredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &trialResets, &bonusRaw, &sessEpoch, &refOnPay)
+		"SELECT username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay, gift_entry FROM users WHERE telegram_id = "+b.ph(1), telegramID).
+		Scan(&username, &firstName, &approved, &blocked, &created, &terms, &trial, &subExp, &notifyKind, &notifySent, &balance, &referredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &trialResets, &bonusRaw, &sessEpoch, &refOnPay, &giftEntry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &model.User{TelegramID: telegramID, Username: username, FirstName: firstName, P2PApproved: approved != 0, Blocked: blocked != 0, CreatedAt: created, TermsAcceptedAt: terms.String, TrialUsedAt: trial.String, SubExpireAt: subExp, NotifyKind: notifyKind, NotifySent: notifySent, Balance: balance, ReferredBy: referredBy, RefBonusPaid: refBonusPaid != 0, Whitelisted: whitelisted != 0, RefEarned: refEarned, WebApproved: webApproved != 0, WebDenied: webDenied != 0, Snapshot: model.DecodePlanSnapshot(snapRaw), TrialResets: trialResets, TrafficBonus: model.DecodeTrafficBonus(bonusRaw), SessEpoch: sessEpoch, RefOnPay: refOnPay != 0}, nil
+	return &model.User{TelegramID: telegramID, Username: username, FirstName: firstName, P2PApproved: approved != 0, Blocked: blocked != 0, CreatedAt: created, TermsAcceptedAt: terms.String, TrialUsedAt: trial.String, SubExpireAt: subExp, NotifyKind: notifyKind, NotifySent: notifySent, Balance: balance, ReferredBy: referredBy, RefBonusPaid: refBonusPaid != 0, Whitelisted: whitelisted != 0, RefEarned: refEarned, WebApproved: webApproved != 0, WebDenied: webDenied != 0, GiftEntry: giftEntry != 0, Snapshot: model.DecodePlanSnapshot(snapRaw), TrialResets: trialResets, TrafficBonus: model.DecodeTrafficBonus(bonusRaw), SessEpoch: sessEpoch, RefOnPay: refOnPay != 0}, nil
 }
 
 func (b *base) SetP2PApproved(ctx context.Context, telegramID int64, approved bool) error {
@@ -1594,18 +1596,18 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 	}
 
 	urows, err := b.db.QueryContext(ctx,
-		"SELECT telegram_id, username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay FROM users")
+		"SELECT telegram_id, username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay, gift_entry FROM users")
 	if err != nil {
 		return nil, err
 	}
 	for urows.Next() {
 		var u model.User
-		var approved, blocked, refBonusPaid, whitelisted, refOnPay int
+		var approved, blocked, refBonusPaid, whitelisted, refOnPay, giftEntry int
 		var refEarned int64
 		var webApproved, webDenied int
 		var terms, trial sql.NullString
 		var snapRaw, bonusRaw string
-		if err := urows.Scan(&u.TelegramID, &u.Username, &u.FirstName, &approved, &blocked, &u.CreatedAt, &terms, &trial, &u.SubExpireAt, &u.NotifyKind, &u.NotifySent, &u.Balance, &u.ReferredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &u.TrialResets, &bonusRaw, &u.SessEpoch, &refOnPay); err != nil {
+		if err := urows.Scan(&u.TelegramID, &u.Username, &u.FirstName, &approved, &blocked, &u.CreatedAt, &terms, &trial, &u.SubExpireAt, &u.NotifyKind, &u.NotifySent, &u.Balance, &u.ReferredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &u.TrialResets, &bonusRaw, &u.SessEpoch, &refOnPay, &giftEntry); err != nil {
 			_ = urows.Close()
 			return nil, err
 		}
@@ -1617,6 +1619,7 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 		u.RefEarned = refEarned
 		u.WebApproved = webApproved != 0
 		u.WebDenied = webDenied != 0
+		u.GiftEntry = giftEntry != 0
 		u.TermsAcceptedAt = terms.String
 		u.TrialUsedAt = trial.String
 		u.Snapshot = model.DecodePlanSnapshot(snapRaw)
@@ -2020,15 +2023,15 @@ func (b *base) Import(ctx context.Context, s *Snapshot) error {
 
 func (b *base) importUser(ctx context.Context, u *model.User) error {
 	_, err := b.db.ExecContext(ctx,
-		"INSERT INTO users (telegram_id, p2p_approved, blocked, created_at, username, first_name, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, trial_resets, sess_epoch, ref_on_pay) "+
-			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+", "+b.ph(10)+", "+b.ph(11)+", "+b.ph(12)+", "+b.ph(13)+", "+b.ph(14)+", "+b.ph(15)+", "+b.ph(16)+", "+b.ph(17)+", "+b.ph(18)+", "+b.ph(19)+") "+
+		"INSERT INTO users (telegram_id, p2p_approved, blocked, created_at, username, first_name, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, trial_resets, sess_epoch, ref_on_pay, gift_entry) "+
+			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+", "+b.ph(10)+", "+b.ph(11)+", "+b.ph(12)+", "+b.ph(13)+", "+b.ph(14)+", "+b.ph(15)+", "+b.ph(16)+", "+b.ph(17)+", "+b.ph(18)+", "+b.ph(19)+", "+b.ph(20)+") "+
 			"ON CONFLICT (telegram_id) DO UPDATE SET "+
 			"p2p_approved = excluded.p2p_approved, blocked = excluded.blocked, "+
 			"created_at = excluded.created_at, username = excluded.username, first_name = excluded.first_name, "+
 			"sub_expire_at = excluded.sub_expire_at, notify_kind = excluded.notify_kind, notify_sent = excluded.notify_sent, "+
-			"balance = excluded.balance, referred_by = excluded.referred_by, ref_bonus_paid = excluded.ref_bonus_paid, whitelisted = excluded.whitelisted, ref_earned = excluded.ref_earned, web_approved = excluded.web_approved, web_denied = excluded.web_denied, trial_resets = excluded.trial_resets, sess_epoch = excluded.sess_epoch, ref_on_pay = excluded.ref_on_pay",
+			"balance = excluded.balance, referred_by = excluded.referred_by, ref_bonus_paid = excluded.ref_bonus_paid, whitelisted = excluded.whitelisted, ref_earned = excluded.ref_earned, web_approved = excluded.web_approved, web_denied = excluded.web_denied, trial_resets = excluded.trial_resets, sess_epoch = excluded.sess_epoch, ref_on_pay = excluded.ref_on_pay, gift_entry = excluded.gift_entry",
 		u.TelegramID, boolToInt(u.P2PApproved), boolToInt(u.Blocked), u.CreatedAt, u.Username, u.FirstName,
-		u.SubExpireAt, u.NotifyKind, u.NotifySent, u.Balance, u.ReferredBy, boolToInt(u.RefBonusPaid), boolToInt(u.Whitelisted), u.RefEarned, boolToInt(u.WebApproved), boolToInt(u.WebDenied), u.TrialResets, u.SessEpoch, boolToInt(u.RefOnPay))
+		u.SubExpireAt, u.NotifyKind, u.NotifySent, u.Balance, u.ReferredBy, boolToInt(u.RefBonusPaid), boolToInt(u.Whitelisted), u.RefEarned, boolToInt(u.WebApproved), boolToInt(u.WebDenied), u.TrialResets, u.SessEpoch, boolToInt(u.RefOnPay), boolToInt(u.GiftEntry))
 	if err != nil {
 		return err
 	}
@@ -2723,6 +2726,14 @@ func (b *base) SetWebDenied(ctx context.Context, tgID int64, denied bool) error 
 	_, err := b.db.ExecContext(ctx,
 		"UPDATE users SET web_denied = "+b.ph(1)+" WHERE telegram_id = "+b.ph(2),
 		boolToInt(denied), tgID)
+	return err
+}
+
+// SetGiftEntry отмечает аккаунт, пришедший по ссылке подарка.
+func (b *base) SetGiftEntry(ctx context.Context, tgID int64, on bool) error {
+	_, err := b.db.ExecContext(ctx,
+		"UPDATE users SET gift_entry = "+b.ph(1)+" WHERE telegram_id = "+b.ph(2),
+		boolToInt(on), tgID)
 	return err
 }
 

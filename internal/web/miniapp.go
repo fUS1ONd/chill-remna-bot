@@ -78,6 +78,13 @@ type MiniProvider interface {
 	// без расхода приглашения. Invite=true — код принадлежит обычному
 	// приглашению (не подарку), и страница продолжает обычный вход.
 	GiftPreview(ctx context.Context, code string) GiftPreviewDTO
+	// GiftEntryAllowed — аккаунт пришёл по ссылке подарка и до активации ему
+	// открыт только ограниченный путь: статус, повтор письма, подтверждение и
+	// активация подарка. Полный кабинет это не открывает.
+	GiftEntryAllowed(ctx context.Context, tgID int64) bool
+	// CabinetGiftActivate — попытка активации подарка из веб-кабинета:
+	// проверяет состояние подарка и подтверждённую почту.
+	CabinetGiftActivate(ctx context.Context, tgID int64, code string) GiftActivateDTO
 	// WebUI — выбранный дизайн и брендирование страниц.
 	WebUI() WebUIDTO
 	// BrandLogo — логотип, загруженный в бота (dark — для тёмной темы).
@@ -714,6 +721,17 @@ func legalFreePaths(path string) bool {
 	return false
 }
 
+// giftEntryPaths — ручки, необходимые аккаунту, пришедшему по подарку, до
+// активации: состояние аккаунта, повтор письма и активация подарка. Остальные
+// разделы кабинета этим исключением не открываются.
+func giftEntryPaths(path string) bool {
+	switch path {
+	case "/api/cabinet/account", "/api/cabinet/email/verify/send", "/api/cabinet/gift/activate":
+		return true
+	}
+	return false
+}
+
 // moneyPath — ручки, за которыми стоят деньги или выдача дней. Ровно этот
 // список закрыт до подтверждения почты; чтение подписки, ссылок и документов
 // остаётся доступным, иначе человек не увидел бы даже того, за что уже платил.
@@ -754,14 +772,15 @@ func (s *Server) miniGuard(w http.ResponseWriter, r *http.Request) (id int64, we
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "доступ заблокирован"})
 		return 0, false, false
 	}
-	if s.mini.MiniAccessDenied(r.Context(), id) {
+	giftPath := web && giftEntryPaths(r.URL.Path) && s.mini.GiftEntryAllowed(r.Context(), id)
+	if !giftPath && s.mini.MiniAccessDenied(r.Context(), id) {
 		s.writeAccessDenied(r.Context(), w, id)
 		return 0, false, false
 	}
 	// Модерация кабинета проверяется на КАЖДОМ запросе, а не только на входе:
 	// пропуск живёт семь суток, и без этого отзыв доступа не действовал бы всю
 	// неделю.
-	if web {
+	if web && !giftPath {
 		if err := s.mini.CabinetApproval(r.Context(), id, id < 0); err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return 0, false, false
@@ -775,7 +794,7 @@ func (s *Server) miniGuard(w http.ResponseWriter, r *http.Request) (id int64, we
 	// требует. Раньше гейт стоял и на чтении, и при «согласии перед покупкой»
 	// мини-апп не открывался вовсе — стартовая загрузка витрины получала отказ
 	// раньше, чем человек видел экран с документами.
-	if r.Method != http.MethodGet && !legalFreePaths(r.URL.Path) && s.mini.MiniLegalRequired(r.Context(), id) {
+	if r.Method != http.MethodGet && !legalFreePaths(r.URL.Path) && !giftPath && s.mini.MiniLegalRequired(r.Context(), id) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "сначала примите документы сервиса"})
 		return 0, false, false
 	}

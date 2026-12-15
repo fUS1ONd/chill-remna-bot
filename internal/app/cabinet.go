@@ -187,6 +187,7 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 	if a.store == nil {
 		return 0, errCabinetOff
 	}
+	giftInv := a.giftStartInvite(ctx, start)
 	if u, _ := a.store.GetWebUserByEmail(ctx, email); u != nil {
 		// Email already exists: instead of revealing that, treat the attempt as
 		// a login — a correct password signs them in, a wrong one returns the
@@ -194,13 +195,26 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 		if bcrypt.CompareHashAndPassword([]byte(u.PassHash), []byte(password)) != nil {
 			return 0, errCabinetAuth
 		}
+		if giftInv != nil {
+			// Вход по ссылке подарка: существующему аккаунту без Доступа
+			// открывается ограниченный путь к подарку, права и подарок при
+			// этом не меняются.
+			if a.allowGiftEntry(ctx, u.TgID) {
+				return u.TgID, nil
+			}
+		}
 		// Ждущий одобрения аккаунт, пришедший по ссылке с Приглашением,
 		// получает Доступ, как /start inv_ в чате; у кого Доступ уже есть, код
 		// не тратится.
-		if code, ok := inviteParam(start); ok {
-			a.redeemInvite(ctx, u.TgID, code, "", "")
+		if giftInv == nil {
+			if code, ok := inviteParam(start); ok {
+				a.redeemInvite(ctx, u.TgID, code, "", "")
+			}
 		}
 		if err := a.CabinetGate(ctx, u.TgID, true); err != nil {
+			if errors.Is(err, errCabinetPending) && a.GiftEntryAllowed(ctx, u.TgID) {
+				return u.TgID, nil
+			}
 			return 0, err
 		}
 		return u.TgID, nil
@@ -225,12 +239,19 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 	// его оплаты (grantReferralBonus). Приглашение привязывает Автора само,
 	// тоже до строки пользователя. Недействительный код ничего не даёт:
 	// аккаунт остаётся в очереди на одобрение, как без кода.
-	if code, ok := inviteParam(start); ok {
-		a.redeemInvite(ctx, tgID, code, "", "")
-	} else {
-		a.bindReferrer(ctx, tgID, start, true)
+	if giftInv == nil {
+		if code, ok := inviteParam(start); ok {
+			a.redeemInvite(ctx, tgID, code, "", "")
+		} else {
+			a.bindReferrer(ctx, tgID, start, true)
+		}
 	}
 	_ = a.store.UpsertUser(ctx, tgID)
+	if giftInv != nil {
+		// Регистрация по подарку: подарок не тратится и за человеком не
+		// закрепляется, Доступ не выдаётся — открыт только ограниченный путь.
+		a.setGiftEntry(ctx, tgID)
+	}
 	// Письмо уходит в фоне и на своём контексте: разговор с почтовым сервером
 	// занимает секунды, а ждать их регистрация не должна — тем более что
 	// упавшая отправка не повод не заводить аккаунт. Не дошло — в кабинете есть
@@ -244,6 +265,9 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 				a.log.Warn("кабинет: письмо с подтверждением не отправлено", "err", err)
 			}
 		}()
+	}
+	if giftInv != nil {
+		return tgID, nil
 	}
 	if err := a.CabinetGate(ctx, tgID, true); err != nil {
 		return 0, err
@@ -270,6 +294,9 @@ func (a *App) CabinetEmailLogin(ctx context.Context, email, password string) (in
 		return 0, errCabinetAuth
 	}
 	if err := a.CabinetGate(ctx, u.TgID, true); err != nil {
+		if errors.Is(err, errCabinetPending) && a.GiftEntryAllowed(ctx, u.TgID) {
+			return u.TgID, nil
+		}
 		return 0, err
 	}
 	return u.TgID, nil

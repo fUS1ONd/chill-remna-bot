@@ -74,6 +74,115 @@ func (a *App) isGiftInvite(ctx context.Context, code string) bool {
 	return err == nil && inv != nil && inv.Gift()
 }
 
+// giftStartCode вынимает код приглашения из start-параметра входа. Параметр
+// может быть строкой из нескольких ссылок (через перевод строки): подарок
+// распознаётся по первому inv_.
+func giftStartCode(start string) (string, bool) {
+	for _, part := range strings.Split(start, "\n") {
+		if code, ok := inviteParam(strings.TrimSpace(part)); ok {
+			return strings.ToLower(strings.TrimSpace(code)), true
+		}
+	}
+	return "", false
+}
+
+// giftStartInvite — приглашение-подарок из start-параметра входа. nil — это не
+// подарок (или код не наш/слишком длинный), и вызывающий действует по-старому.
+func (a *App) giftStartInvite(ctx context.Context, start string) *model.Invite {
+	code, ok := giftStartCode(start)
+	if !ok || code == "" || len(code) > 64 || a.store == nil {
+		return nil
+	}
+	inv, err := a.store.GetInvite(ctx, code)
+	if err != nil {
+		// Код ссылки не логируем: это секрет.
+		a.log.Warn("gift start: чтение приглашения", "err", err)
+		return nil
+	}
+	if inv == nil || !inv.Gift() {
+		return nil
+	}
+	return inv
+}
+
+// setGiftEntry отмечает аккаунт, пришедший по ссылке подарка. Отметка нужна
+// только до активации: она не даёт Доступа, а открывает ограниченный путь
+// входа, подтверждения почты и возврата к экрану подарка.
+func (a *App) setGiftEntry(ctx context.Context, tgID int64) {
+	if a.store == nil {
+		return
+	}
+	_ = a.store.UpsertUser(ctx, tgID)
+	if err := a.store.SetGiftEntry(ctx, tgID, true); err != nil {
+		a.log.Warn("gift entry: отметка аккаунта", "err", err)
+	}
+}
+
+// allowGiftEntry отмечает аккаунт, если у него ещё нет Доступа и владелец не
+// отклонил его заявку. false — обходить обычный гейт нельзя.
+func (a *App) allowGiftEntry(ctx context.Context, tgID int64) bool {
+	if a.store == nil || a.accessGranted(ctx, tgID) {
+		return false
+	}
+	if u, _ := a.store.GetUser(ctx, tgID); u != nil && u.WebDenied {
+		return false
+	}
+	a.setGiftEntry(ctx, tgID)
+	return true
+}
+
+// GiftEntryAllowed сообщает, что аккаунт пришёл в веб по подарку и ему открыт
+// ограниченный путь до активации. Полный кабинет это не открывает.
+func (a *App) GiftEntryAllowed(ctx context.Context, tgID int64) bool {
+	if a.store == nil {
+		return false
+	}
+	u, err := a.store.GetUser(ctx, tgID)
+	if err != nil || u == nil {
+		return false
+	}
+	return u.GiftEntry && !u.Blocked && !u.WebDenied
+}
+
+// CabinetGiftActivate — попытка активации подарка из веб-кабинета. Проверяет
+// текущее состояние подарка и подтверждённую почту аккаунта; сама выдача VPN
+// относится к отдельному тикету 08, поэтому подарок здесь не расходуется.
+func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) web.GiftActivateDTO {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if code == "" {
+		return web.GiftActivateDTO{State: model.GiftStatusNoCode}
+	}
+	if len(code) > 64 || a.store == nil {
+		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
+	}
+	if u, _ := a.store.GetUser(ctx, tgID); u != nil && (u.Blocked || u.WebDenied) {
+		return web.GiftActivateDTO{Error: "доступ ограничен"}
+	}
+	inv, err := a.store.GetInvite(ctx, code)
+	if err != nil {
+		// Код ссылки не логируем: это секрет.
+		a.log.Warn("gift activate: чтение приглашения", "err", err)
+		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
+	}
+	if inv == nil || !inv.Gift() {
+		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
+	}
+	status := inv.GiftStatus(time.Now().UTC())
+	dto := web.GiftActivateDTO{State: status, Deadline: formatGiftDeadline(inv.ExpiresAt)}
+	if status != model.GiftStatusAvailable {
+		return dto
+	}
+	// Для веб-активации почта обязана быть подтверждена. Одного входа или
+	// открытия ссылки недостаточно.
+	wu := a.webAccount(ctx, tgID)
+	if wu == nil || wu.VerifiedAt == "" {
+		return web.GiftActivateDTO{Error: "подтвердите почту"}
+	}
+	dto.Verified = true
+	dto.Pending = true
+	return dto
+}
+
 // openGiftStart обрабатывает /start inv_<код> для подарка до обычного
 // расходования приглашения. false — код не подарок (или не наш формат), и
 // вызывающий продолжает старый разбор ссылки.

@@ -146,11 +146,11 @@ func latestMailFor(t *testing.T, s *smtpCapture, email string) string {
 	return ""
 }
 
-func giftWebScenarioApp(t *testing.T) (*App, *fakeMsg, *fakeStore, *smtpCapture, *bytes.Buffer) {
+func giftWebScenarioApp(t *testing.T) (*App, *fakeMsg, *fakeStore, *smtpCapture, *syncLog) {
 	t.Helper()
 	a, fm, fs := newTestApp(t)
-	var logs bytes.Buffer
-	a.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logs := &syncLog{}
+	a.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	a.store = fs
 	a.cfg.BotToken = "123456:TESTTOKEN"
 	a.botCfg = &model.BotConfig{
@@ -175,7 +175,7 @@ func giftWebScenarioApp(t *testing.T) (*App, *fakeMsg, *fakeStore, *smtpCapture,
 	}
 	a.botCfg.NormalizeMail()
 	a.botUser = "example_bot"
-	return a, fm, fs, mail, &logs
+	return a, fm, fs, mail, logs
 }
 
 func ageVerifyTokens(fs *fakeStore, id int64) {
@@ -374,6 +374,7 @@ func TestGiftWebEntry_ExistingAccountWithAccessKeepsRights(t *testing.T) {
 		!strings.Contains(err.Error(), "ожидает одобрения") {
 		t.Fatalf("обычная регистрация без подарка изменилась: %v", err)
 	}
+	a.waitMail()
 	if strings.Contains(logs.String(), code) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
 	}
@@ -528,10 +529,7 @@ func TestGiftWebEntry_ActivationHTTPRequiresVerifiedEmail(t *testing.T) {
 	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
 	const code = "zestgifthttp"
 	createGift(t, fs, code, deadline, nil)
-	var logMu sync.Mutex
-	sharedLog := slog.New(slog.NewTextHandler(syncWriter{mu: &logMu, w: logs}, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	a.log = sharedLog
-	base := startGiftWebServer(t, a, sharedLog)
+	base := startGiftWebServer(t, a, a.log)
 
 	status, reg := giftHTTPJSON(t, http.MethodPost, base+"/api/cabinet/auth/register", "",
 		fmt.Sprintf(`{"email":"http@example.com","password":"password1","start":"inv_%s"}`, code), http.StatusOK)
@@ -581,23 +579,27 @@ func TestGiftWebEntry_ActivationHTTPRequiresVerifiedEmail(t *testing.T) {
 		t.Fatalf("витрина открыта без активации: %v", plans)
 	}
 
-	logMu.Lock()
 	text := logs.String()
-	logMu.Unlock()
 	if strings.Contains(text, code) {
 		t.Fatalf("код подарка попал в лог:\n%s", text)
 	}
 }
 
-// syncWriter — потокобезопасная запись журнала приложения и веб-сервера в
-// один буфер теста (запросы идут из горутин сервера).
-type syncWriter struct {
-	mu *sync.Mutex
-	w  io.Writer
+// syncLog — потокобезопасный журнал теста: фоновые письма и HTTP-запросы
+// пишут в него одновременно с проверками.
+type syncLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
 }
 
-func (s syncWriter) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.w.Write(p)
+func (l *syncLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }

@@ -256,16 +256,22 @@ func TestGiftOpen_OldHandlersDoNotSpendOrGrant(t *testing.T) {
 		t.Fatalf("MiniStart выдал Доступ: %+v", u)
 	}
 
-	// Регистрация кабинета по почте не тратит подарок и не открывает Доступ.
-	if _, err := a.CabinetEmailRegister(ctx, "gift@example.com", "password1", "inv_giftoldhandlers"); err == nil {
-		t.Fatal("регистрация с подарком не должна открывать вход")
+	// Регистрация кабинета по почте с подарком заводит ограниченный вход к
+	// подарку, но не тратит подарок и не открывает Доступ.
+	if _, err := a.CabinetEmailRegister(ctx, "gift@example.com", "password1", "inv_giftoldhandlers"); err != nil {
+		t.Fatalf("регистрация по подарку обязана заводить аккаунт: %v", err)
 	}
 	if inv, _ := fs.GetInvite(ctx, "giftoldhandlers"); inv == nil || inv.Used != 0 {
 		t.Fatalf("CabinetEmailRegister потратил подарок: %+v", inv)
 	}
-	if wu, _ := fs.GetWebUserByEmail(ctx, "gift@example.com"); wu != nil {
-		if a.MiniAccessDenied(ctx, wu.TgID) == false {
+	if wu, _ := fs.GetWebUserByEmail(ctx, "gift@example.com"); wu == nil {
+		t.Fatal("аккаунт по почте с подарком не заведён")
+	} else {
+		if !a.MiniAccessDenied(ctx, wu.TgID) || a.CabinetGate(ctx, wu.TgID, true) == nil {
 			t.Fatalf("почтовый аккаунт с подарком получил Доступ: %+v", wu)
+		}
+		if !a.GiftEntryAllowed(ctx, wu.TgID) {
+			t.Fatalf("ограниченный путь к подарку закрыт: %+v", wu)
 		}
 	}
 

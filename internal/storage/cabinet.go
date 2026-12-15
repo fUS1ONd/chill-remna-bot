@@ -147,11 +147,11 @@ func (b *base) AccountFootprint(ctx context.Context, tgID int64) (AccountFootpri
 	var fp AccountFootprint
 	var balance, referredBy, refEarned int64
 	var subExp, trial, terms sql.NullString
-	var whitelisted, approved, denied, p2pApproved, trialResets int
+	var whitelisted, approved, denied, p2pApproved, trialResets, giftEntry int
 	err := b.db.QueryRowContext(ctx,
 		"SELECT balance, sub_expire_at, trial_used_at, terms_accepted_at, referred_by, ref_earned, "+
-			"whitelisted, web_approved, web_denied, p2p_approved, trial_resets FROM users WHERE telegram_id = "+b.ph(1), tgID).
-		Scan(&balance, &subExp, &trial, &terms, &referredBy, &refEarned, &whitelisted, &approved, &denied, &p2pApproved, &trialResets)
+			"whitelisted, web_approved, web_denied, p2p_approved, trial_resets, gift_entry FROM users WHERE telegram_id = "+b.ph(1), tgID).
+		Scan(&balance, &subExp, &trial, &terms, &referredBy, &refEarned, &whitelisted, &approved, &denied, &p2pApproved, &trialResets, &giftEntry)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// Строки нет — идентификатор свободен, но историю всё равно проверяем:
@@ -162,7 +162,7 @@ func (b *base) AccountFootprint(ctx context.Context, tgID int64) (AccountFootpri
 		fp.HasRow = true
 		fp.Active = balance != 0 || subExp.String != "" || trial.String != "" || terms.String != "" ||
 			referredBy != 0 || refEarned != 0 || whitelisted != 0 || approved != 0 || denied != 0 ||
-			p2pApproved != 0 || trialResets != 0
+			p2pApproved != 0 || trialResets != 0 || giftEntry != 0
 	}
 	if fp.Active {
 		return fp, nil
