@@ -53,6 +53,11 @@ type giftActivationPanel struct {
 	writeAttempts int
 	writes        int
 	writeBodies   []map[string]any
+	// trafficUsed — израсходованный трафик по telegram id; сброс панели
+	// обнуляет его, как настоящая панель.
+	trafficUsed map[int64]int64
+	resets      int
+	resetByTg   map[int64]int
 }
 
 type giftPanelSquad struct {
@@ -80,13 +85,33 @@ type giftPanelUser struct {
 
 func newGiftActivationPanel() *giftActivationPanel {
 	return &giftActivationPanel{
-		users:  map[string]*giftPanelUser{},
-		nextID: 100,
+		users:       map[string]*giftPanelUser{},
+		nextID:      100,
+		trafficUsed: map[int64]int64{},
+		resetByTg:   map[int64]int{},
 		squads: []giftPanelSquad{
 			{UUID: acUsersSquadUUID, Name: acUsersSquadName},
 			{UUID: acWLSquadUUID, Name: "WL servers"},
 		},
 	}
+}
+
+func (p *giftActivationPanel) setUsed(tgID, bytes int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.trafficUsed[tgID] = bytes
+}
+
+func (p *giftActivationPanel) usage(tgID int64) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.trafficUsed[tgID]
+}
+
+func (p *giftActivationPanel) resetCount(tgID int64) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.resetByTg[tgID]
 }
 
 func (p *giftActivationPanel) setSquads(squads ...giftPanelSquad) {
@@ -329,6 +354,17 @@ func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 		path := r.URL.Path
 
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+			if r.Method == http.MethodPost && strings.HasSuffix(path, "/actions/reset-traffic") {
+				p.resets++
+				rest := strings.TrimPrefix(path, "/api/users/")
+				rest = strings.TrimSuffix(rest, "/actions/reset-traffic")
+				if u := p.findLocked(rest); u != nil {
+					p.trafficUsed[u.TelegramID] = 0
+					p.resetByTg[u.TelegramID]++
+				}
+				_, _ = w.Write([]byte(`{"response":{}}`))
+				return
+			}
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				body = map[string]any{}
