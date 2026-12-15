@@ -220,6 +220,14 @@ type MiniInvitesDTO struct {
 	OK      bool   `json:"ok,omitempty"`
 	Message string `json:"message,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Locked — создание новых приглашений закрыто акцией подарка до первой
+	// успешной покупки подписки. Старые приглашения при этом остаются в
+	// списке и отзываются; LockMessage объясняет условие разблокировки.
+	Locked      bool   `json:"locked,omitempty"`
+	LockMessage string `json:"lock_message,omitempty"`
+	// NotCreated — ответ на попытку создания при закрытом создании (старая
+	// кнопка или прямой запрос): экран показывает отказ по образцу.
+	NotCreated bool `json:"not_created,omitempty"`
 	// Bonus — условия рефералки и счётчики; нет, когда рефералка выключена
 	// или человек бессрочный.
 	Bonus *MiniInviteBonusDTO `json:"bonus,omitempty"`

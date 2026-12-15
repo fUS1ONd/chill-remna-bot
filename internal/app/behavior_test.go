@@ -823,6 +823,31 @@ func (s *fakeStore) GiftHistory(_ context.Context, tgID int64) (storage.GiftHist
 	return s.giftHistoryLocked(tgID)
 }
 
+// InviteGiftHold — та же проверка, что и в настоящем хранилище: подарок и
+// успешная покупка подписки ищутся по текущему и связанным аккаунтам.
+func (s *fakeStore) InviteGiftHold(_ context.Context, tgID int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, err := s.giftHistoryLocked(tgID)
+	if err != nil {
+		return false, err
+	}
+	if !h.GiftUsed {
+		return false, nil
+	}
+	for _, id := range h.IDs {
+		for _, p := range s.pays {
+			if p == nil || p.TelegramID != id || p.Status != model.PaymentPaid || p.Months <= 0 ||
+				p.Method == model.PayMethodTrial || p.Method == model.PayMethodGrant ||
+				p.Comment == "remnashop" || p.Snapshot.IsTraffic() {
+				continue
+			}
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (s *fakeStore) giftHistoryLocked(tgID int64) (storage.GiftHistory, error) {
 	var h storage.GiftHistory
 	if tgID == 0 {

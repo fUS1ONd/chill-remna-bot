@@ -17,6 +17,10 @@ func (a *App) MiniInvites(ctx context.Context, tgID int64) web.MiniInvitesDTO {
 	if !a.canInviteFriends(ctx, tgID) {
 		return web.MiniInvitesDTO{Error: stripHTMLTags(i18n.T(lang, "uinv.not_allowed"))}
 	}
+	locked, err := a.userInviteGiftLocked(ctx, tgID)
+	if err != nil {
+		return web.MiniInvitesDTO{Error: stripHTMLTags(i18n.T(lang, "uinv.fail"))}
+	}
 	list, err := a.store.ListInvitesBy(ctx, tgID)
 	if err != nil {
 		a.log.Warn("user invite: список", "tg_id", tgID, "err", err)
@@ -29,8 +33,12 @@ func (a *App) MiniInvites(ctx context.Context, tgID int64) web.MiniInvitesDTO {
 		TTLDays:   int(userInviteTTL / (24 * time.Hour)),
 		Invites:   []web.MiniInviteDTO{},
 	}
+	d.Locked = locked
+	if locked {
+		d.LockMessage = stripHTMLTags(i18n.T(lang, "uinv.gift_lock"))
+	}
 	d.Active, _ = userInviteQuota(list, now)
-	if cfg, count, earned, ok := a.userInviteBonusData(ctx, tgID); ok {
+	if cfg, count, earned, ok := a.userInviteBonusData(ctx, tgID); ok && !locked {
 		d.Bonus = &web.MiniInviteBonusDTO{
 			BonusValue:    cfg.BonusValue,
 			BonusKind:     cfg.BonusKind,
@@ -66,6 +74,14 @@ func (a *App) MiniInviteCreate(ctx context.Context, tgID int64) web.MiniInvitesD
 	_, reason := a.createUserInvite(ctx, tgID)
 	d := a.MiniInvites(ctx, tgID)
 	if reason != "" {
+		if reason == "uinv.gift_lock" {
+			d.OK = false
+			d.NotCreated = true
+			d.Locked = true
+			if d.LockMessage == "" {
+				d.LockMessage = stripHTMLTags(i18n.T(lang, "uinv.gift_lock"))
+			}
+		}
 		d.Error = stripHTMLTags(userInviteRefusal(lang, reason))
 		return d
 	}

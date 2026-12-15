@@ -435,6 +435,27 @@ func TestInviteRights_GiftNormalRulesAfterPurchase(t *testing.T) {
 		t.Fatalf("заблокированный видит экран приглашений: %+v", d)
 	}
 
+	// Лимит 50 созданий за скользящие сутки после покупки тоже действует.
+	lim, _, limStore := uinvApp(t)
+	seedActivatedGift(t, limStore, uinvAuthor, time.Now().UTC().Add(-time.Hour))
+	seedGiftLockPurchase(t, limStore, uinvAuthor, model.Payment{
+		Method: model.PayMethodYooKassa, Months: 1, Amount: "150 ₽", Status: model.PaymentPaid,
+	})
+	recent := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	for i := 0; i < 50; i++ {
+		if err := limStore.CreateInvite(ctx, &model.Invite{
+			Code: "day" + itoa(i), MaxUses: 1, CreatedBy: uinvAuthor, CreatedAt: recent, Revoked: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := lim.MiniInviteCreate(ctx, uinvAuthor); d.OK || !strings.Contains(d.Error, "50") {
+		t.Fatalf("лимит 50 за сутки после покупки: %+v", d)
+	}
+	if list, _ := limStore.ListInvitesBy(ctx, uinvAuthor); len(list) != 50 {
+		t.Fatalf("51-е приглашение за сутки создано: %d", len(list))
+	}
+
 	// Обычный пользователь без подарка не затронут.
 	b, fm2, fs2 := uinvApp(t)
 	b.handleCallback(ctx, cb(uinvAuthor, "uinv:new"))

@@ -38,6 +38,48 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 	return b.giftHistoryQ(ctx, b.db, tgID)
 }
 
+// InviteGiftHold — запрет на создание приглашений до первой успешной
+// покупки подписки после активации подарка. Учитывает текущий и известные
+// связанные аккаунты: подарок мог быть получен в веб-кабинете, а оплата —
+// в Telegram, и наоборот. Ошибка чтения не означает «можно приглашать».
+func (b *base) InviteGiftHold(ctx context.Context, tgID int64) (bool, error) {
+	if tgID == 0 {
+		return false, errors.New("invite gift hold: пустой идентификатор аккаунта")
+	}
+	ids, err := b.giftLinkedAccounts(ctx, tgID)
+	if err != nil {
+		return false, err
+	}
+	in, args := b.giftInList(1, ids)
+	var gifts int
+	if err := b.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM gift_invites WHERE gift_recipient IN ("+in+")", args...).Scan(&gifts); err != nil {
+		return false, err
+	}
+	if gifts == 0 {
+		return false, nil
+	}
+	// Успешная покупка подписки: оплаченный платёж с положительным сроком,
+	// кроме бесплатной выдачи (grant), триала, импорта старой истории и
+	// трафик-тарифов. Пополнения и пакеты трафика имеют months = 0, отмены и
+	// возвраты — другой статус, поэтому сюда не попадают.
+	n := len(args)
+	var bought int
+	if err := b.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM payments WHERE telegram_id IN ("+in+")"+
+			" AND status = "+b.ph(n+1)+
+			" AND months > 0"+
+			" AND method <> "+b.ph(n+2)+
+			" AND method <> "+b.ph(n+3)+
+			" AND comment <> "+b.ph(n+4)+
+			" AND plan_snapshot NOT LIKE "+b.ph(n+5),
+		append(args, model.PaymentPaid, model.PayMethodTrial, model.PayMethodGrant,
+			"remnashop", trafficSnapLike)...).Scan(&bought); err != nil {
+		return false, err
+	}
+	return bought == 0, nil
+}
+
 // giftQueryer — общий знаменатель *sql.DB и *sql.Tx: историю и связи можно
 // читать как в обычном запросе, так и внутри транзакции резервирования.
 type giftQueryer interface {
