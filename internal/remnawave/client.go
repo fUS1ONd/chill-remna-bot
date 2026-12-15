@@ -1172,6 +1172,10 @@ type UserLimits struct {
 	ExternalSquad  string
 	Strategy       string
 	FromNow        bool
+	// ExpireAt — точный конец срока, когда он уже посчитан вызывающим
+	// (переход с подарка: оплаченный период прибавляется к концу подарка).
+	// Пусто — обычный расчёт от текущего конца подписки.
+	ExpireAt string
 }
 
 func termBase(existing *panelUser, fromNow bool) *panelUser {
@@ -1340,6 +1344,9 @@ func (c *Client) grantCore(ctx context.Context, telegramID int64, limits UserLim
 		return GrantResult{}, err
 	}
 	until := expire(existing)
+	if limits.ExpireAt != "" {
+		until = limits.ExpireAt
+	}
 	email := c.emailToWrite(ctx, telegramID)
 
 	if existing != nil && !existing.ref().Empty() {

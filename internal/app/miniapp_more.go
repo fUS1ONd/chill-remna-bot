@@ -212,16 +212,27 @@ func (a *App) MiniPlanLink(ctx context.Context, tgID int64, code string) web.Min
 		a.planLinkFail(tgID)
 		return unknown
 	}
-	pd, ok := a.miniPlanDTO(ctx, tgID, p, a.miniPlanCtx(ctx, tgID))
+	pc := a.miniPlanCtx(ctx, tgID)
+	pd, ok := a.miniPlanDTO(ctx, tgID, p, pc)
 	if !ok {
 		a.planLinkFail(tgID)
 		return unknown
 	}
 	a.linkPlanOpen(tgID, p.Code)
-	if p.IsTraffic() {
-		return web.MiniPlansDTO{Traffic: []web.MiniPlanDTO{pd}}
+	var gift *web.MiniGiftDTO
+	if pc.gift.Active {
+		gift = &web.MiniGiftDTO{
+			Active:        true,
+			RemainingDays: pc.gift.RemainingDays,
+			ExpireAt:      pc.gift.ExpireAt.Format(time.RFC3339),
+			ExpireDate:    formatGiftUpgradeDate(pc.gift.ExpireAt, pc.lang),
+			Terms:         giftUpgradeKeepTerms(pc.lang, pc.gift.RemainingDays, 1),
+		}
 	}
-	return web.MiniPlansDTO{Plans: []web.MiniPlanDTO{pd}}
+	if p.IsTraffic() {
+		return web.MiniPlansDTO{Traffic: []web.MiniPlanDTO{pd}, Gift: gift}
+	}
+	return web.MiniPlansDTO{Plans: []web.MiniPlanDTO{pd}, Gift: gift}
 }
 
 // MiniWallet — кошелёк: баланс и доступно ли пополнение в этом месте.

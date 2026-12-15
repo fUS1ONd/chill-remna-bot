@@ -273,7 +273,9 @@ func (p *giftActivationPanel) applyWriteLocked(method string, body map[string]an
 			key = s
 		}
 		if key == "" {
-			key = strconv.FormatInt(numberInt64(body["id"]), 10)
+			if id := numberInt64(body["id"]); id > 0 {
+				key = strconv.FormatInt(id, 10)
+			}
 		}
 		if key == "" {
 			key, _ = body["uuid"].(string)

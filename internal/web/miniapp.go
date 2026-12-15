@@ -332,6 +332,40 @@ type MiniActionDTO struct {
 	// ожидания спрашивает, была ли оплата после этого момента.
 	IssuedAt int64 `json:"issued_at,omitempty"`
 	Done     bool  `json:"done,omitempty"`
+	// Upgrade — итог перехода с активного подарка: итоговый срок, момент
+	// включения БС и параметры нового тарифа для экранов подтверждения,
+	// нехватки средств, ожидания и успеха.
+	Upgrade *MiniUpgradeDTO `json:"upgrade,omitempty"`
+}
+
+// MiniUpgradeDTO — наблюдаемые данные перехода с подарка на платный тариф.
+type MiniUpgradeDTO struct {
+	OK               bool   `json:"ok"`
+	PlanCode         string `json:"plan_code,omitempty"`
+	PlanName         string `json:"plan_name,omitempty"`
+	Months           int    `json:"months,omitempty"`
+	FinalExpireAt    string `json:"final_expire_at,omitempty"`
+	FinalDate        string `json:"final_date,omitempty"`
+	GiftDays         int    `json:"gift_days,omitempty"`
+	GiftUntilAt      string `json:"gift_until_at,omitempty"`
+	GiftUntilDate    string `json:"gift_until_date,omitempty"`
+	GiftUntilShort   string `json:"gift_until_short,omitempty"`
+	TrafficGB        int    `json:"traffic_gb,omitempty"`
+	Devices          int    `json:"devices,omitempty"`
+	CostKopecks      int64  `json:"cost_kopecks,omitempty"`
+	BalanceKopecks   int64  `json:"balance_kopecks"`
+	Insufficient     bool   `json:"insufficient,omitempty"`
+	ShortfallKopecks int64  `json:"shortfall_kopecks,omitempty"`
+	Failed           bool   `json:"failed,omitempty"`
+}
+
+// MiniGiftDTO — активный подарок на витрине мини-аппа и кабинета.
+type MiniGiftDTO struct {
+	Active        bool   `json:"active"`
+	RemainingDays int    `json:"remaining_days"`
+	ExpireAt      string `json:"expire_at"`
+	ExpireDate    string `json:"expire_date"`
+	Terms         string `json:"terms"`
 }
 
 // MiniAutoPayDTO describes automatic renewal for the current user: whether the
@@ -566,6 +600,10 @@ type MiniDurationDTO struct {
 	// конец срока сверх обычного продления (обычно отрицательное при
 	// апгрейде). 0 — зачёта нет (нет активной подписки или тариф тот же).
 	SwitchDays int `json:"switch_days,omitempty"`
+	// Поля перехода с активного подарка: итоговый срок и условия сохранения.
+	GiftFinalExpireAt string `json:"gift_final_expire_at,omitempty"`
+	GiftFinalDate     string `json:"gift_final_date,omitempty"`
+	GiftTerms         string `json:"gift_terms,omitempty"`
 }
 
 type MiniTrafficDTO struct {
@@ -599,6 +637,8 @@ type MiniPlansDTO struct {
 	Traffic []MiniPlanDTO `json:"traffic,omitempty"`
 	// Notice — почему витрина пуста (активный триал), текст для экрана.
 	Notice string `json:"notice,omitempty"`
+	// Gift — активный подарок: витрина и подтверждение показывают его условия.
+	Gift *MiniGiftDTO `json:"gift,omitempty"`
 }
 
 // MiniConnectButtonDTO is one install button (store link) for an app.

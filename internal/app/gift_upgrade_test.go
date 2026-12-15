@@ -39,6 +39,9 @@ func giftUpgradeTestApp(t *testing.T, panel *giftActivationPanel) (*App, *fakeMs
 	t.Helper()
 	a, fm, fs, logs := giftOpenTestApp(t)
 	a.cfg.BotToken = "123456:TESTTOKEN"
+	panel.mu.Lock()
+	panel.squads = append(panel.squads, giftPanelSquad{UUID: "sq-family", Name: "Family"})
+	panel.mu.Unlock()
 	client := remnawave.New(model.PanelConfig{BaseURL: panel.serve(t).URL})
 	client.SetEmailResolver(a.panelEmailFor)
 	client.SetAccountEmail(a.accountEmailFor)
@@ -411,6 +414,22 @@ func TestGiftUpgrade_InsufficientAndRefusalKeepGift(t *testing.T) {
 		strings.Join(pu.Squads, ",") != acUsersSquadUUID || panel.resetCount(uidPoor) != 0 {
 		t.Fatalf("панель после нехватки: %+v resets=%d", pu, panel.resetCount(uidPoor))
 	}
+	// В Telegram нехватка баланса показывает те же тексты образца и не списывает.
+	a.handleCallback(ctx, cb(uidPoor, "menu:buy"))
+	a.handleCallback(ctx, cb(uidPoor, "plo:personal"))
+	a.handleCallback(ctx, cb(uidPoor, "plb:personal:1"))
+	beforePoor := len(fm.texts)
+	a.handleCallback(ctx, cb(uidPoor, "method:bal"))
+	poorTG := strings.Join(fm.texts[beforePoor:], "\n")
+	requireTexts(t, poorTG, "нехватка Telegram",
+		"Проверяем оплату…",
+		"Не хватает 150 ₽",
+		"На балансе 100 ₽. Тариф «Личный» стоит 250 ₽.",
+		"Пополнение само по себе не подключает тариф.",
+	)
+	if !containsString(giftKeyboardLabels(fm.lastKB), "Назад к тарифам") {
+		t.Fatalf("в экране нехватки нет возврата к тарифам: %v", fm.lastKB)
+	}
 
 	// Отказ панели после списания: деньги возвращаются, подарок не меняется.
 	panel.setWriteStatus(500)
@@ -438,7 +457,6 @@ func TestGiftUpgrade_InsufficientAndRefusalKeepGift(t *testing.T) {
 			t.Fatalf("после отказа осталась запись платежа: %+v", p)
 		}
 	}
-	_ = fm
 }
 
 // Повторная обычная смена платного тарифа после перехода с подарка не
@@ -462,7 +480,12 @@ func TestGiftUpgrade_SecondPlanChangeIsNormal(t *testing.T) {
 
 	first := a.MiniCheckout(ctx, uid, "personal", 1, "", model.PayMethodBalance, "250", false, false)
 	if !first.OK {
-		t.Fatalf("первая покупка после подарка не прошла: %+v", first)
+		plogs, _ := fs.PayLogs(ctx, "", uid, 0)
+		var alogs []remnawave.APIEvent
+		if pc := a.panelClient(); pc != nil {
+			alogs = pc.Logs()
+		}
+		t.Fatalf("первая покупка после подарка не прошла: %+v logs=%+v api=%+v", first, plogs, alogs)
 	}
 	firstExpire := giftExpire.AddDate(0, 1, 0)
 	if pu := panel.userByTelegram(uid); pu == nil || pu.ExpireAt != firstExpire.Format(time.RFC3339) {
