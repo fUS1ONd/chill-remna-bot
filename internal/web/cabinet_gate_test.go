@@ -43,6 +43,13 @@ type fakeMini struct {
 	// giftCode, giftResp — что дошло до GiftPreview и что он вернул.
 	giftCode string
 	giftResp GiftPreviewDTO
+	// giftEntry — аккаунт пришёл по ссылке подарка и ему открыт только
+	// ограниченный путь до активации; giftActivate* — что дошло до активации.
+	giftEntry         bool
+	giftActivateCode  string
+	giftActivateCalls int
+	giftActivateResp  GiftActivateDTO
+	verifySent        int
 }
 
 const fakeBotToken = "123456:TESTTOKEN"
