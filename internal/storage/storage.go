@@ -2065,6 +2065,7 @@ func (b *base) Import(ctx context.Context, s *Snapshot) error {
 }
 
 func (b *base) importUser(ctx context.Context, u *model.User) error {
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	_, err := b.db.ExecContext(ctx,
 		"INSERT INTO users (telegram_id, p2p_approved, blocked, created_at, username, first_name, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, trial_resets, sess_epoch, ref_on_pay, gift_entry) "+
 			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+", "+b.ph(10)+", "+b.ph(11)+", "+b.ph(12)+", "+b.ph(13)+", "+b.ph(14)+", "+b.ph(15)+", "+b.ph(16)+", "+b.ph(17)+", "+b.ph(18)+", "+b.ph(19)+", "+b.ph(20)+") "+
@@ -2774,6 +2775,7 @@ func (b *base) SetWebDenied(ctx context.Context, tgID int64, denied bool) error 
 
 // SetGiftEntry отмечает аккаунт, пришедший по ссылке подарка.
 func (b *base) SetGiftEntry(ctx context.Context, tgID int64, on bool) error {
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	_, err := b.db.ExecContext(ctx,
 		"UPDATE users SET gift_entry = "+b.ph(1)+" WHERE telegram_id = "+b.ph(2),
 		boolToInt(on), tgID)
@@ -3289,9 +3291,11 @@ func (b *base) UseInvite(ctx context.Context, code string, telegramID int64, ope
 	if open && added == 0 {
 		return false, nil
 	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	q := "UPDATE invites SET used = used + 1 WHERE code = " + b.ph(1) + " AND revoked = 0 AND grant_kind <> 'gift'"
 	args := []any{code}
 	if !open {
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 		q += " AND (max_uses <= 0 OR used < max_uses) AND (expires_at = '' OR expires_at > " + b.ph(2) + ")"
 		args = append(args, nowStr())
 	}
@@ -3405,6 +3409,7 @@ func (b *base) DeleteInvite(ctx context.Context, code string) error {
 	if n == 0 {
 		return tx.Commit()
 	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	if _, err := tx.ExecContext(ctx, "DELETE FROM invite_uses WHERE code = "+b.ph(1), code); err != nil {
 		return err
 	}

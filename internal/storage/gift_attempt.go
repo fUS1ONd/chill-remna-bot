@@ -394,6 +394,7 @@ func (b *base) CompleteGiftActivation(ctx context.Context, code string, tgID int
 		return nil, errors.New("storage: подарок уже закреплён за другим получателем")
 	}
 
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE gift_invites SET gift_state = "+b.ph(1)+", gift_recipient = "+b.ph(2)+", gift_activated_at = "+b.ph(3)+
 			" WHERE code = "+b.ph(4)+" AND gift_state <> 'activated' AND gift_recipient = 0",
