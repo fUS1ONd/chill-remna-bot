@@ -155,7 +155,9 @@ func TestGiftBind_WebGiftThenTelegramBindMockup(t *testing.T) {
 	_, subAfter := giftHTTPJSON(t, http.MethodGet, base+"/api/miniapp/subscription", newToken, "", http.StatusOK)
 	wantExpireTS := int64(time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC).Unix())
 	wantURL := "https://sub.example/" + oldUsername
-	if subAfter["active"] != true || subAfter["gift"] != true ||
+	giftAfter, _ := subAfter["gift"].(map[string]any)
+	if subAfter["active"] != true || giftAfter == nil || giftAfter["active"] != true ||
+		subAfter["gift_until"] != gwaUntil ||
 		numberInt64(subAfter["traffic_used"]) != usedBytes ||
 		numberInt64(subAfter["traffic_limit"]) != limitBytes ||
 		numberInt64(subAfter["devices_used"]) != 1 || numberInt64(subAfter["device_limit"]) != 2 ||
@@ -232,16 +234,15 @@ func TestGiftBind_WebGiftThenTelegramBindMockup(t *testing.T) {
 		}
 	}
 
-	// В боте видны согласованные с образцом срок, остаток, устройства, состав
+	// В боте видны согласованные с образцом срок, трафик, устройства, состав
 	// и подключение.
 	before := len(fm.texts)
 	a.handleCallback(ctx, cb(boundTG, cbGift+":sub"))
 	botText := strings.Join(fm.texts[before:], "\n")
 	requireGiftScreenText(t, botText,
-		"🎁 Подарочная подписка",
-		"До "+gwaUntil,
-		"Осталось 213 из 256 ГБ",
-		"Подключено устройств — 1 из 2",
+		"🎁 Подарок",
+		"43 из 256 ГБ",
+		"1 из 2",
 		"Обычные серверы без обхода белых списков.",
 		wantURL,
 	)

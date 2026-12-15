@@ -174,8 +174,7 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 	} else if t, err := time.Parse(time.RFC3339, expireAt); err == nil {
 		dto.ExpireTS = t.Unix()
 	}
-	if a.isGiftSubscriptionUser(ctx, tgID) {
-		dto.Gift = true
+	if dto.Gift != nil && dto.Gift.Active {
 		dto.GiftUntil = formatGiftDeadline(expireAt)
 	}
 	if info, dok := panel.DevicesByTelegramID(ctx, tgID); dok {

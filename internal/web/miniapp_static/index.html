@@ -666,23 +666,6 @@ function giftDevicesText(s){
   if(!s.devices_ok)return '';
   return s.has_limit?((Number(s.devices_used)||0)+' из '+s.device_limit):String(Number(s.devices_used)||0);
 }
-// Подарочная подписка после активации и привязки: срок, остаток трафика,
-// устройства и обычные серверы без обхода белых списков — как в образце 11.
-function giftSubCard(s){
-  var used=Number(s.traffic_used)||0,lim=Number(s.traffic_limit)||0;
-  var left=Math.max(0,lim-used),pct=lim>0?Math.min(100,Math.round(left*100/lim)):0;
-  var dev=giftDevicesText(s);
-  var h='<div class="card hero glow"><div class="top"><span class="status">'+IC.gift+'🎁 Подарочная подписка</span></div>'+
-    '<div class="title" style="font-size:20px;margin-top:6px">До '+esc(giftUntilText(s))+'</div>';
-  if(s.traffic_ok){
-    h+='<div class="tline" style="margin-top:12px"><span class="status">'+IC.bolt+'Трафик</span><b>'+
-      esc('Осталось '+(lim>0?gbNum(left)+' из '+gbNum(lim)+' ГБ':gbText(used)+' · безлимит'))+'</b></div>';
-    if(lim>0)h+='<div class="tbar'+(pct>=90?' hi':'')+'"><i style="width:'+pct+'%"></i></div>';
-  }
-  if(dev!=='')h+='<div class="hint" style="margin-top:10px">'+esc('Подключено устройств — '+dev)+'</div>';
-  h+='<div class="hint" style="margin-top:6px">'+esc('Обычные серверы без обхода белых списков.')+'</div>';
-  return h+'</div>';
-}
 // Add-on ("доп-сервер") state: its nodes are merged into the same subscription
 // link, so its traffic must be visible here too — otherwise running out shows up
 // only as a stub entry inside the client's server list.

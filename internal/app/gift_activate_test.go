@@ -206,6 +206,10 @@ func (p *giftActivationPanel) snapshot() (attempts, writes, users int, bodies []
 }
 
 func (p *giftActivationPanel) userJSON(u *giftPanelUser) map[string]any {
+	used := p.trafficUsed[u.TelegramID]
+	if used == 0 {
+		used = u.TrafficUsed
+	}
 	out := map[string]any{
 		"uuid":                 u.UUID,
 		"id":                   u.ID,
@@ -219,10 +223,9 @@ func (p *giftActivationPanel) userJSON(u *giftPanelUser) map[string]any {
 		"subscriptionUrl":      u.SubURL,
 		"createdAt":            u.CreatedAt,
 		"trafficLimitBytes":    u.Traffic,
-		"usedTrafficBytes":     u.TrafficUsed,
 		"trafficLimitStrategy": u.Strategy,
-		"usedTrafficBytes":     p.trafficUsed[u.TelegramID],
-		"userTraffic":          map[string]any{"usedTrafficBytes": p.trafficUsed[u.TelegramID]},
+		"usedTrafficBytes":     used,
+		"userTraffic":          map[string]any{"usedTrafficBytes": used},
 		"activeInternalSquads": u.Squads,
 		"externalSquadUuid":    u.External,
 	}
