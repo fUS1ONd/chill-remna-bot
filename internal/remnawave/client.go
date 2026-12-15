@@ -549,8 +549,9 @@ type panelUser struct {
 	HwidDeviceLimit   *int   `json:"hwidDeviceLimit"`
 	ExternalSquadUuid string `json:"externalSquadUuid"`
 	// ActiveInternalSquads — внутренние сквады учётки. Нужны проверке
-	// итогового состава подарочной подписки.
-	ActiveInternalSquads []string `json:"activeInternalSquads"`
+	// итогового состава подарочной подписки. Панель отдаёт их объектами
+	// [{"uuid","name"}], а принимает массивом uuid; разбираем оба вида.
+	ActiveInternalSquads squadUUIDList `json:"activeInternalSquads"`
 
 	TrafficLimitBytes int64 `json:"trafficLimitBytes"`
 	// Used traffic moved into the nested userTraffic object in the panel
@@ -570,6 +571,51 @@ type panelUser struct {
 	LastTrafficResetAt string `json:"lastTrafficResetAt"`
 	// CreatedAt — от этого дня панель отсчитывает сброс MONTH_ROLLING.
 	CreatedAt string `json:"createdAt"`
+}
+
+// squadUUIDList разбирает activeInternalSquads из ответа панели в обеих
+// формах: массив объектов [{"uuid": "...", "name": "..."}] (реальный ответ
+// Remnawave), массив строк ["uuid"] (форма запроса) и null/отсутствие.
+type squadUUIDList []string
+
+func (s *squadUUIDList) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*s = nil
+		return nil
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		item = bytes.TrimSpace(item)
+		if len(item) == 0 || bytes.Equal(item, []byte("null")) {
+			continue
+		}
+		if item[0] == '"' {
+			var uuid string
+			if err := json.Unmarshal(item, &uuid); err != nil {
+				return err
+			}
+			if uuid != "" {
+				out = append(out, uuid)
+			}
+			continue
+		}
+		var obj struct {
+			UUID string `json:"uuid"`
+		}
+		if err := json.Unmarshal(item, &obj); err != nil {
+			return err
+		}
+		if obj.UUID != "" {
+			out = append(out, obj.UUID)
+		}
+	}
+	*s = out
+	return nil
 }
 
 // hwidLimit — свой лимит устройств; 0 — своего нет или он снят.
@@ -663,7 +709,7 @@ func toPanelUser(u *panelUser) *PanelUser {
 		TrafficUsed:       u.usedBytes(),
 		TrafficLifetime:   u.lifetimeBytes(),
 		TrafficResetAt:    u.LastTrafficResetAt,
-		InternalSquads:    append([]string(nil), u.ActiveInternalSquads...),
+		InternalSquads:    []string(u.ActiveInternalSquads),
 		ExternalSquadUUID: u.ExternalSquadUuid,
 	}
 }
@@ -1242,6 +1288,13 @@ func (c *Client) GrantGift(ctx context.Context, telegramID int64, expireAt strin
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		// Прокси (Caddy и др.) при таймауте после записи на панели может
+		// вернуть 502/504, а панель — 408: исход неизвестен, подписка могла
+		// уже появиться.
+		switch resp.StatusCode {
+		case http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusRequestTimeout:
+			return "", "", fmt.Errorf("%w: %v", ErrGiftWriteUncertain, classifyHTTP(resp))
+		}
 		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, classifyHTTP(resp))
 	}
 	var env struct {

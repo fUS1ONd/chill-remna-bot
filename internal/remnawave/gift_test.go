@@ -124,3 +124,85 @@ func TestGrantGiftDialRefusedIsBeforeWrite(t *testing.T) {
 		t.Fatalf("недоступный адрес: %v, ждали ErrGiftWriteBefore", err)
 	}
 }
+
+// Панель отдаёт activeInternalSquads массивом объектов, а запрос принимает
+// массив uuid: разбор обязан понимать обе формы и null.
+func TestSquadUUIDListParsesPanelShapes(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want []string
+	}{
+		{`[{"uuid":"sq-users","name":"users_squad"},{"uuid":"sq-wl","name":"WL servers"}]`, []string{"sq-users", "sq-wl"}},
+		{`["sq-users","sq-wl"]`, []string{"sq-users", "sq-wl"}},
+		{`null`, nil},
+		{`[]`, []string{}},
+	}
+	for _, tc := range cases {
+		var got squadUUIDList
+		if err := json.Unmarshal([]byte(tc.raw), &got); err != nil {
+			t.Fatalf("%s: %v", tc.raw, err)
+		}
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: получили %v, ждали %v", tc.raw, got, tc.want)
+		}
+		for i := range tc.want {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s: получили %v, ждали %v", tc.raw, got, tc.want)
+			}
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasPrefix(r.URL.Path, "/api/users/by-telegram-id/") {
+			_, _ = w.Write([]byte(`{"response":[{"uuid":"u-700","username":"tg_700","telegramId":700,` +
+				`"expireAt":"2027-01-14T15:00:00Z","subscriptionUrl":"https://sub/700","status":"ACTIVE",` +
+				`"activeInternalSquads":[{"uuid":"sq-users","name":"users_squad"}]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"response":{}}`))
+	}))
+	defer srv.Close()
+	pu, err := New(model.PanelConfig{BaseURL: srv.URL}).FindByTelegramID(context.Background(), 700)
+	if err != nil || pu == nil {
+		t.Fatalf("FindByTelegramID: pu=%+v err=%v", pu, err)
+	}
+	if len(pu.InternalSquads) != 1 || pu.InternalSquads[0] != "sq-users" {
+		t.Fatalf("сквады из объектного ответа панели: %v", pu.InternalSquads)
+	}
+}
+
+// Прокси/панель при таймауте после записи могут ответить 502/504/408:
+// это неясный исход, а не доказанный отказ до записи.
+func TestGrantGiftProxyTimeoutIsUncertain(t *testing.T) {
+	var status int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/users/by-telegram-id/") {
+			_, _ = w.Write([]byte(`{"response":[]}`))
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/users/by-username/") {
+			_, _ = w.Write([]byte(`{"response":{}}`))
+			return
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"message":"timeout"}`))
+	}))
+	defer srv.Close()
+	c := New(model.PanelConfig{BaseURL: srv.URL})
+	limits := UserLimits{
+		TrafficBytes: 256 << 30, TrafficSet: true, DeviceLimit: 2,
+		Strategy: "NO_RESET", InternalSquads: []string{"sq-users"},
+	}
+	for _, st := range []int{http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusRequestTimeout} {
+		status = st
+		if _, _, err := c.GrantGift(context.Background(), 504, "2027-01-14T15:00:00Z", limits); !errors.Is(err, ErrGiftWriteUncertain) {
+			t.Fatalf("HTTP %d: %v, ждали ErrGiftWriteUncertain", st, err)
+		}
+	}
+	status = http.StatusInternalServerError
+	if _, _, err := c.GrantGift(context.Background(), 505, "2027-01-14T15:00:00Z", limits); !errors.Is(err, ErrGiftWriteBefore) {
+		t.Fatalf("HTTP 500: %v, ждали ErrGiftWriteBefore", err)
+	}
+}
