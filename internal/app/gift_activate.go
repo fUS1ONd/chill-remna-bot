@@ -57,8 +57,8 @@ func (a *App) giftDisplayStatus(ctx context.Context, inv *model.Invite) string {
 	if inv == nil {
 		return model.GiftStatusInvalid
 	}
-	if a.store != nil {
-		if att, err := a.store.GiftAttempt(ctx, inv.Code); err == nil && att != nil &&
+	if st := a.storeRef(); st != nil {
+		if att, err := st.GiftAttempt(ctx, inv.Code); err == nil && att != nil &&
 			(att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
 			return model.GiftStatusChecking
 		}
@@ -69,8 +69,14 @@ func (a *App) giftDisplayStatus(ctx context.Context, inv *model.Invite) string {
 // giftActivatedExpire — срок уже выданной подарочной подписки: из сохранённой
 // попытки, а для старых данных — 30 суток от момента активации.
 func (a *App) giftActivatedExpire(ctx context.Context, code string, inv *model.Invite) string {
-	if a.store != nil {
-		if att, err := a.store.GiftAttempt(ctx, code); err == nil && att != nil && att.PlannedExpire != "" {
+	return giftActivatedExpireWith(ctx, a.storeRef(), code, inv)
+}
+
+// giftActivatedExpireWith — тот же срок по уже взятому хранилищу: сверка
+// держит собственный снимок хранилища и не читает a.store напрямую.
+func giftActivatedExpireWith(ctx context.Context, st storage.Storage, code string, inv *model.Invite) string {
+	if st != nil {
+		if att, err := st.GiftAttempt(ctx, code); err == nil && att != nil && att.PlannedExpire != "" {
 			return att.PlannedExpire
 		}
 	}

@@ -95,6 +95,9 @@ func (a *App) claimGiftReconcile(code string) (bool, func()) {
 // периодически. Ожидание при недоступной панели переживает перезапуск:
 // попытка остаётся в базе и сверяется снова.
 func (a *App) RunGiftRecovery(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	a.recoverGiftAttempts(ctx)
 	everyTick(ctx, giftRecoveryInterval, func() {
 		a.recoverGiftAttempts(ctx)
@@ -103,6 +106,9 @@ func (a *App) RunGiftRecovery(ctx context.Context) {
 
 // recoverGiftAttempts — один проход фоновой сверки всех ожидающих попыток.
 func (a *App) recoverGiftAttempts(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
 	st := a.storeRef()
 	if st == nil {
 		return
@@ -169,10 +175,11 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 	if code == "" || len(code) > 64 {
 		return GiftRecoveryResult{Outcome: GiftRecoveryNone}
 	}
-	if a.store == nil {
+	st := a.storeRef()
+	if st == nil {
 		return GiftRecoveryResult{Outcome: GiftRecoveryPending}
 	}
-	inv, err := a.store.GetInvite(ctx, code)
+	inv, err := st.GetInvite(ctx, code)
 	if err != nil {
 		a.log.Warn("подарок: сверка, чтение приглашения", "err", err)
 		return GiftRecoveryResult{Outcome: GiftRecoveryPending}
@@ -181,7 +188,7 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 		return GiftRecoveryResult{Outcome: GiftRecoveryNone}
 	}
 	deadline := formatGiftDeadline(inv.ExpiresAt)
-	att, err := a.store.GiftAttempt(ctx, code)
+	att, err := st.GiftAttempt(ctx, code)
 	if err != nil {
 		a.log.Warn("подарок: сверка, чтение попытки", "err", err)
 		return GiftRecoveryResult{Outcome: GiftRecoveryPending, Deadline: deadline}
@@ -192,7 +199,7 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 	if att.State == model.GiftAttemptActivated {
 		exp := att.PlannedExpire
 		if exp == "" {
-			exp = a.giftActivatedExpire(ctx, code, inv)
+			exp = giftActivatedExpireWith(ctx, st, code, inv)
 		}
 		return GiftRecoveryResult{
 			Outcome:   GiftRecoveryActivated,
@@ -215,7 +222,7 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 
 	// Перечитываем попытку под защитой от параллельной сверки: пока ждали
 	// очередь, исход мог уже зафиксироваться или подарок освободиться.
-	att, err = a.store.GiftAttempt(ctx, code)
+	att, err = st.GiftAttempt(ctx, code)
 	if err != nil {
 		a.log.Warn("подарок: сверка, чтение попытки", "err", err)
 		return GiftRecoveryResult{Outcome: GiftRecoveryPending, Deadline: deadline}
@@ -226,7 +233,7 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 	if att.State == model.GiftAttemptActivated {
 		exp := att.PlannedExpire
 		if exp == "" {
-			exp = a.giftActivatedExpire(ctx, code, inv)
+			exp = giftActivatedExpireWith(ctx, st, code, inv)
 		}
 		return GiftRecoveryResult{
 			Outcome:   GiftRecoveryActivated,
@@ -258,23 +265,26 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 		now := a.serverNow()
 		expired := giftDeadlinePassed(inv, now)
 		dbCtx, cancel := giftFinalizeContext(ctx)
-		releaseErr := a.store.ReleaseGiftAttempt(dbCtx, code, att.TelegramID)
-		cancel()
-		if releaseErr != nil {
-			a.log.Warn("подарок: сверка не освободила попытку", "tg_id", att.TelegramID, "err", releaseErr)
-			if cur, _ := a.store.GiftAttempt(ctx, code); cur != nil && cur.State == model.GiftAttemptActivated && cur.TelegramID == att.TelegramID {
-				exp := cur.PlannedExpire
-				if exp == "" {
-					exp = a.giftActivatedExpire(ctx, code, inv)
-				}
-				return GiftRecoveryResult{Outcome: GiftRecoveryActivated, Recipient: cur.TelegramID, ExpireAt: exp, Deadline: deadline}
+		releaseErr := st.ReleaseGiftAttempt(dbCtx, code, att.TelegramID)
+		if releaseErr == nil {
+			cancel()
+			if expired {
+				return GiftRecoveryResult{Outcome: GiftRecoveryExpired, RecoveredNow: true, Deadline: deadline}
 			}
-			return GiftRecoveryResult{Outcome: GiftRecoveryPending, Recipient: att.TelegramID, Deadline: deadline}
+			return GiftRecoveryResult{Outcome: GiftRecoveryReleased, RecoveredNow: true, Deadline: deadline}
 		}
-		if expired {
-			return GiftRecoveryResult{Outcome: GiftRecoveryExpired, RecoveredNow: true, Deadline: deadline}
+		a.log.Warn("подарок: сверка не освободила попытку", "tg_id", att.TelegramID, "err", releaseErr)
+		cur, _ := st.GiftAttempt(dbCtx, code)
+		if cur != nil && cur.State == model.GiftAttemptActivated && cur.TelegramID == att.TelegramID {
+			exp := cur.PlannedExpire
+			if exp == "" {
+				exp = giftActivatedExpireWith(dbCtx, st, code, inv)
+			}
+			cancel()
+			return GiftRecoveryResult{Outcome: GiftRecoveryActivated, Recipient: cur.TelegramID, ExpireAt: exp, Deadline: deadline}
 		}
-		return GiftRecoveryResult{Outcome: GiftRecoveryReleased, RecoveredNow: true, Deadline: deadline}
+		cancel()
+		return GiftRecoveryResult{Outcome: GiftRecoveryPending, Recipient: att.TelegramID, Deadline: deadline}
 	}
 
 	// Учётка есть: подтверждаем, что это именно наша подарочная подписка с
@@ -305,27 +315,30 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 		activatedAt = a.serverNow().UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
 	dbCtx, cancel := giftFinalizeContext(ctx)
-	_, completeErr := a.store.CompleteGiftActivation(dbCtx, code, att.TelegramID, activatedAt, expectedExpire)
-	cancel()
-	if completeErr != nil {
-		a.log.Warn("подарок: сверка не зафиксировала успех", "tg_id", att.TelegramID, "err", completeErr)
-		if cur, _ := a.store.GiftAttempt(ctx, code); cur != nil && cur.State == model.GiftAttemptActivated && cur.TelegramID == att.TelegramID {
-			exp := cur.PlannedExpire
-			if exp == "" {
-				exp = expectedExpire
-			}
-			return GiftRecoveryResult{Outcome: GiftRecoveryActivated, Recipient: cur.TelegramID, ExpireAt: exp, Deadline: deadline}
+	_, completeErr := st.CompleteGiftActivation(dbCtx, code, att.TelegramID, activatedAt, expectedExpire)
+	if completeErr == nil {
+		cancel()
+		a.invalidateSubCache(att.TelegramID)
+		return GiftRecoveryResult{
+			Outcome:      GiftRecoveryActivated,
+			RecoveredNow: true,
+			Recipient:    att.TelegramID,
+			ExpireAt:     expectedExpire,
+			Deadline:     deadline,
 		}
-		return GiftRecoveryResult{Outcome: GiftRecoveryPending, Recipient: att.TelegramID, Deadline: deadline}
 	}
-	a.invalidateSubCache(att.TelegramID)
-	return GiftRecoveryResult{
-		Outcome:      GiftRecoveryActivated,
-		RecoveredNow: true,
-		Recipient:    att.TelegramID,
-		ExpireAt:     expectedExpire,
-		Deadline:     deadline,
+	a.log.Warn("подарок: сверка не зафиксировала успех", "tg_id", att.TelegramID, "err", completeErr)
+	cur, _ := st.GiftAttempt(dbCtx, code)
+	if cur != nil && cur.State == model.GiftAttemptActivated && cur.TelegramID == att.TelegramID {
+		exp := cur.PlannedExpire
+		if exp == "" {
+			exp = expectedExpire
+		}
+		cancel()
+		return GiftRecoveryResult{Outcome: GiftRecoveryActivated, Recipient: cur.TelegramID, ExpireAt: exp, Deadline: deadline}
 	}
+	cancel()
+	return GiftRecoveryResult{Outcome: GiftRecoveryPending, Recipient: att.TelegramID, Deadline: deadline}
 }
 
 // sendGiftRecoveredScreen — экран «Нашли подписку» по образцу 06.
@@ -370,16 +383,17 @@ func (a *App) sendGiftRecoveryResult(ctx context.Context, chatID int64, code str
 // showGiftByCode открывает экран подарка по коду из callback (например,
 // «Вернуться к подарку» после подтверждённого отказа).
 func (a *App) showGiftByCode(ctx context.Context, chatID int64, code string) {
+	st := a.storeRef()
 	code = strings.ToLower(strings.TrimSpace(code))
 	if code == "" {
 		a.sendGiftScreen(ctx, chatID, model.GiftStatusNoCode, "", "")
 		return
 	}
-	if a.store == nil || len(code) > 64 {
+	if st == nil || len(code) > 64 {
 		a.sendGiftScreen(ctx, chatID, model.GiftStatusInvalid, "", "")
 		return
 	}
-	inv, err := a.store.GetInvite(ctx, code)
+	inv, err := st.GetInvite(ctx, code)
 	if err != nil {
 		a.log.Warn("gift open: чтение приглашения", "err", err)
 		a.sendGiftScreen(ctx, chatID, model.GiftStatusInvalid, "", "")

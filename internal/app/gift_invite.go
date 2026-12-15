@@ -305,6 +305,12 @@ func (a *App) onGiftCallback(ctx context.Context, chatID int64, cq *models.Callb
 		a.sendKB(ctx, chatID, i18n.T(lang, "gift.checking_status"), nil)
 		res := a.reconcileGiftAttempt(ctx, code)
 		a.sendGiftRecoveryResult(ctx, chatID, code, res)
+		if res.Outcome == GiftRecoveryActivated && res.RecoveredNow &&
+			res.Recipient > 0 && res.Recipient != chatID {
+			// Сверку первым запустил другой пользователь — не теряем
+			// проактивное уведомление победителя.
+			a.sendGiftRecoveredScreen(ctx, res.Recipient, res.ExpireAt)
+		}
 	case "open":
 		a.msg.AnswerCallback(ctx, cq.ID)
 		a.showGiftByCode(ctx, chatID, code)

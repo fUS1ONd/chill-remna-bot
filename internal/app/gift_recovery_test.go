@@ -573,3 +573,45 @@ func TestGiftRecovery_BackgroundPassAndNotificationFailure(t *testing.T) {
 		}
 	})
 }
+
+// Если сверку первым запустил другой пользователь, победитель всё равно
+// получает проактивное уведомление о восстановленном успехе.
+func TestGiftRecovery_OtherStatusCheckNotifiesWinner(t *testing.T) {
+	panel := newGiftActivationPanel()
+	started := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	plannedExpire := started.Add(acGiftExpiry).Format(time.RFC3339)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	const winner = int64(1000010801)
+	const other = int64(1000010802)
+	const code = "recoverotherstatus"
+	seedGiftRecoveryPanelUser(panel, winner, plannedExpire)
+	a, fm, fs, logs := giftActivateTestApp(t, panel)
+	ctx := context.Background()
+	a.now = func() time.Time { return started }
+	createGift(t, fs, code, deadline, nil)
+	seedFakeGiftAttempt(fs, code, winner, model.GiftAttemptUncertain, started, plannedExpire)
+
+	openGiftScreenFor(t, a, fm, other, code)
+	status := pressGiftButtonFor(t, a, fm, other, "Проверить статус")
+	requireGiftScreenText(t, status,
+		"Уточняем статус…",
+		"Подарок уже активирован",
+		"✅ Подарок активирован",
+		"Подписка до "+formatGiftTestDeadline(started.Add(acGiftExpiry)),
+	)
+	if !containsString(giftKeyboardLabels(fm.lastKB), "Подключить VPN") {
+		t.Fatalf("победителю не отправлен экран восстановленного успеха: %v", fm.lastKB)
+	}
+	if inv, _ := fs.GetInvite(ctx, code); inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != winner {
+		t.Fatalf("подарок после чужой сверки: %+v", inv)
+	}
+	if u, _ := fs.GetUser(ctx, winner); u == nil || !u.Whitelisted || u.SubExpireAt != plannedExpire {
+		t.Fatalf("победитель после чужой сверки: %+v", u)
+	}
+	if attempts, writes, users, _ := panel.snapshot(); attempts != 0 || writes != 0 || users != 1 {
+		t.Fatalf("чужая сверка записала в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+	}
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
