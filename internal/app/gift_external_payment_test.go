@@ -54,7 +54,9 @@ type fakeYKPayment struct {
 type fakeYooKassaProvider struct {
 	mu       sync.Mutex
 	seq      int
+	order    []string
 	payments map[string]*fakeYKPayment
+	onGet    func(id string)
 	srv      *httptest.Server
 }
 
@@ -84,6 +86,7 @@ func newFakeYooKassaProvider(t *testing.T) *fakeYooKassaProvider {
 			pay.Amount.Currency = body.Amount.Currency
 			pay.Confirmation.ConfirmationURL = "https://yookassa.example/pay/" + id
 			p.payments[id] = pay
+			p.order = append(p.order, id)
 			cp := *pay
 			p.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(cp)
@@ -91,11 +94,15 @@ func newFakeYooKassaProvider(t *testing.T) *fakeYooKassaProvider {
 			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			p.mu.Lock()
 			pay := p.payments[id]
+			onGet := p.onGet
 			var cp fakeYKPayment
 			if pay != nil {
 				cp = *pay
 			}
 			p.mu.Unlock()
+			if onGet != nil {
+				onGet(id)
+			}
 			if pay == nil {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"description":"not found"}`))
@@ -137,13 +144,21 @@ func (p *fakeYooKassaProvider) cancel(id, reason string) {
 	p.set(id, "canceled", false, "", reason)
 }
 
+func (p *fakeYooKassaProvider) setOnGet(fn func(id string)) {
+	p.mu.Lock()
+	p.onGet = fn
+	p.mu.Unlock()
+}
+
 func (p *fakeYooKassaProvider) paymentIDFor(t *testing.T, uid int64, plan string) string {
 	t.Helper()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	tg := strconv.FormatInt(uid, 10)
-	for id, pay := range p.payments {
-		if pay.Metadata["telegram_id"] == tg && pay.Metadata["plan"] == plan {
+	for i := len(p.order) - 1; i >= 0; i-- {
+		id := p.order[i]
+		pay := p.payments[id]
+		if pay != nil && pay.Metadata["telegram_id"] == tg && pay.Metadata["plan"] == plan {
 			return id
 		}
 	}
@@ -452,13 +467,16 @@ func TestGiftExternalPayment_DuplicateAfterRestartIsIdempotent(t *testing.T) {
 			code     = "giftpayduplicate"
 			referrer = int64(1000007312)
 		)
+		enableRef := func(app *App) {
+			app.botCfg.NormalizeReferral()
+			app.botCfg.Referral.Enabled = true
+			app.botCfg.Referral.BonusKind = model.ReferralBonusBalance
+			app.botCfg.Referral.BonusValue = 50
+			app.botCfg.Referral.Percent = 10
+			app.botCfg.Referral.OnFirstPay = true
+		}
 		a, fm := newGiftExternalApp(t, st, panelURL, fns, func() time.Time { return now })
-		a.botCfg.NormalizeReferral()
-		a.botCfg.Referral.Enabled = true
-		a.botCfg.Referral.BonusKind = model.ReferralBonusBalance
-		a.botCfg.Referral.BonusValue = 50
-		a.botCfg.Referral.Percent = 10
-		a.botCfg.Referral.OnFirstPay = true
+		enableRef(a)
 		ctx := context.Background()
 		if err := st.UpsertUser(ctx, referrer); err != nil {
 			t.Fatal(err)
@@ -519,10 +537,12 @@ func TestGiftExternalPayment_DuplicateAfterRestartIsIdempotent(t *testing.T) {
 		st2 := open()
 		now = today
 		a2, _ := newGiftExternalApp(t, st2, panelURL, fns, func() time.Time { return now })
+		enableRef(a2)
 		sendYKWebhook(t, a2, "payment.succeeded", extID)
 		// Кнопка «Проверить оплату» после перезапуска — тот же уже
 		// обработанный платёж и не должна выдавать второй срок.
 		a2.handleCallback(ctx, cb(uid, "ykc:"+extID))
+		a2.moneyWG.Wait()
 
 		if pu := panel.userByTelegram(uid); pu == nil || pu.ExpireAt != acGiftUpgradeFinal ||
 			panel.resetCount(uid) != 1 || panel.usage(uid) != 0 {
@@ -653,6 +673,9 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 
 			writeStarted := make(chan struct{})
 			releaseWrite := make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseWrite) }) }
+			t.Cleanup(release)
 			var once sync.Once
 			panel.setBeforeWrite(func() {
 				once.Do(func() {
@@ -670,6 +693,13 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 				t.Fatal("активация подарка не дошла до записи в панель")
 			}
 
+			ykChecked := make(chan struct{})
+			var ykOnce sync.Once
+			prov.setOnGet(func(id string) {
+				if id == extID {
+					ykOnce.Do(func() { close(ykChecked) })
+				}
+			})
 			webhookDone := make(chan error, 1)
 			go func() {
 				body, _ := json.Marshal(map[string]any{
@@ -680,9 +710,14 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 				_, err := a.HandleYooKassaWebhook(ctx, body)
 				webhookDone <- err
 			}()
-			// Даём вебхуку встать в очередь за подарком.
+			select {
+			case <-ykChecked:
+			case <-time.After(5 * time.Second):
+				t.Fatal("вебхук не проверил статус платежа у провайдера")
+			}
+			// Даём вебхуку дойти до lockDeal сразу после проверки у провайдера.
 			time.Sleep(50 * time.Millisecond)
-			close(releaseWrite)
+			release()
 			select {
 			case res := <-activateDone:
 				if res.Outcome != GiftOutcomeActivated {
@@ -753,6 +788,9 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 			prov.confirm(extID, acGiftUpgradeToday)
 			writeStarted := make(chan struct{})
 			releaseWrite := make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseWrite) }) }
+			t.Cleanup(release)
 			var once sync.Once
 			panel.setBeforeWrite(func() {
 				once.Do(func() {
@@ -760,6 +798,7 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 					<-releaseWrite
 				})
 			})
+			beforePay := time.Now().UTC()
 			webhookDone := make(chan error, 1)
 			go func() {
 				body, _ := json.Marshal(map[string]any{
@@ -782,7 +821,7 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 				activateDone <- a.ActivateGift(ctx, uid, code)
 			}()
 			time.Sleep(50 * time.Millisecond)
-			close(releaseWrite)
+			release()
 
 			select {
 			case err := <-webhookDone:
@@ -792,6 +831,7 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("вебхук не завершился")
 			}
+			afterPay := time.Now().UTC()
 			a.moneyWG.Wait()
 			select {
 			case res := <-activateDone:
@@ -821,9 +861,11 @@ func TestGiftExternalPayment_RaceWithGiftActivation(t *testing.T) {
 				t.Fatalf("покупка первой: пользователь %+v", u)
 			}
 			paidUntil, err := time.Parse(time.RFC3339, wantPaidExpire)
-			if err != nil || paidUntil.Before(time.Now().UTC().AddDate(0, 1, 0).Add(-2*time.Second)) ||
-				paidUntil.After(time.Now().UTC().AddDate(0, 1, 0).Add(2*time.Second)) {
-				t.Fatalf("покупка первой дала не обычный оплаченный месяц: %s", wantPaidExpire)
+			minPaid := beforePay.AddDate(0, 1, 0).Truncate(time.Second)
+			maxPaid := afterPay.AddDate(0, 1, 0).Add(time.Second)
+			if err != nil || paidUntil.Before(minPaid) || paidUntil.After(maxPaid) {
+				t.Fatalf("покупка первой дала не обычный оплаченный месяц: %s (окно %s..%s)",
+					wantPaidExpire, minPaid.Format(time.RFC3339), maxPaid.Format(time.RFC3339))
 			}
 			inv, err := st.GetInvite(ctx, code)
 			if err != nil || inv == nil || inv.GiftState != model.GiftStateAvailable ||
