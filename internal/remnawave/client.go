@@ -548,6 +548,9 @@ type panelUser struct {
 	// устройства не ограничены, N — свой лимит.
 	HwidDeviceLimit   *int   `json:"hwidDeviceLimit"`
 	ExternalSquadUuid string `json:"externalSquadUuid"`
+	// ActiveInternalSquads — внутренние сквады учётки. Нужны проверке
+	// итогового состава подарочной подписки.
+	ActiveInternalSquads []string `json:"activeInternalSquads"`
 
 	TrafficLimitBytes int64 `json:"trafficLimitBytes"`
 	// Used traffic moved into the nested userTraffic object in the panel
@@ -629,6 +632,9 @@ type PanelUser struct {
 	TrafficResetAt string
 	// ShortUUID identifies the user's subscription page.
 	ShortUUID string
+	// InternalSquads и ExternalSquadUUID — итоговый состав подписки в панели.
+	InternalSquads    []string
+	ExternalSquadUUID string
 	// ID is the numeric identifier (panel 3.0.0+); UUID is the pre-3.0.0 one.
 	// Ref is whichever of them this panel actually understands.
 	ID  int64
@@ -640,23 +646,25 @@ func toPanelUser(u *panelUser) *PanelUser {
 		return nil
 	}
 	return &PanelUser{
-		UUID:            u.Uuid,
-		ShortUUID:       u.ShortUuid,
-		ID:              u.ID,
-		Ref:             u.ref(),
-		Username:        u.Username,
-		TelegramID:      u.TelegramID,
-		Email:           u.Email,
-		ExpireAt:        u.ExpireAt,
-		SubscriptionURL: u.SubscriptionURL,
-		Tag:             u.Tag,
-		Strategy:        u.TrafficLimitStrategy,
-		DeviceLimit:     u.hwidLimit(),
-		Status:          u.Status,
-		TrafficLimit:    u.TrafficLimitBytes,
-		TrafficUsed:     u.usedBytes(),
-		TrafficLifetime: u.lifetimeBytes(),
-		TrafficResetAt:  u.LastTrafficResetAt,
+		UUID:              u.Uuid,
+		ShortUUID:         u.ShortUuid,
+		ID:                u.ID,
+		Ref:               u.ref(),
+		Username:          u.Username,
+		TelegramID:        u.TelegramID,
+		Email:             u.Email,
+		ExpireAt:          u.ExpireAt,
+		SubscriptionURL:   u.SubscriptionURL,
+		Tag:               u.Tag,
+		Strategy:          u.TrafficLimitStrategy,
+		DeviceLimit:       u.hwidLimit(),
+		Status:            u.Status,
+		TrafficLimit:      u.TrafficLimitBytes,
+		TrafficUsed:       u.usedBytes(),
+		TrafficLifetime:   u.lifetimeBytes(),
+		TrafficResetAt:    u.LastTrafficResetAt,
+		InternalSquads:    append([]string(nil), u.ActiveInternalSquads...),
+		ExternalSquadUUID: u.ExternalSquadUuid,
 	}
 }
 
@@ -1160,6 +1168,97 @@ func (c *Client) CreateOrUpdateUserDays(ctx context.Context, telegramID int64, d
 	return c.grant(ctx, telegramID, limits, false, func(existing *panelUser) string {
 		return nextExpireDays(existing, days, 0)
 	})
+}
+
+// ErrGiftWriteBefore — выдача подарка отклонена до записи в панель: запрос
+// на изменение учётки либо не отправлялся, либо панель ответила отказом.
+var ErrGiftWriteBefore = errors.New("подарок: отказ до записи в панель")
+
+// ErrGiftWriteUncertain — исход запроса на выдачу подарка неизвестен
+// (потеря ответа, таймаут или нечитаемый успешный ответ): подписка могла
+// появиться, поэтому исход нужно сверить с панелью.
+var ErrGiftWriteUncertain = errors.New("подарок: исход записи в панели неизвестен")
+
+// requestNotSent сообщает, что транспортная ошибка случилась на соединении
+// (dial), то есть запрос точно не дошёл до панели.
+func requestNotSent(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	return false
+}
+
+// GrantGift создаёт (или переписывает bot-owned) подписку подарка с точным
+// сроком и переданными условиями. В отличие от обычной выдачи не подставляет
+// общие сквады и не включает доп-подписки: за набор отвечает вызывающий, а
+// итоговый состав он проверяет чтением учётки после записи.
+//
+// Ошибки разделены на доказанный отказ до записи (ErrGiftWriteBefore) и
+// неясный исход (ErrGiftWriteUncertain).
+func (c *Client) GrantGift(ctx context.Context, telegramID int64, expireAt string, limits UserLimits) (link, actualExpire string, err error) {
+	existing, ferr := c.findByTelegram(ctx, telegramID)
+	if ferr != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, ferr)
+	}
+	if existing != nil && !existing.ref().Empty() && !ownedByBot(existing, telegramID) {
+		return "", "", fmt.Errorf("%w: аккаунт этого пользователя создан НЕ через бота — изменять его запрещено", ErrGiftWriteBefore)
+	}
+
+	var method, path string
+	var body map[string]any
+	if existing == nil || existing.ref().Empty() {
+		method, path = http.MethodPost, "/api/users"
+		body = newUserBody(telegramID, expireAt)
+		if e := c.emailToWrite(ctx, telegramID); e != "" {
+			body["email"] = e
+		}
+	} else {
+		method, path = http.MethodPatch, "/api/users"
+		body = existing.ref().apply(map[string]any{"expireAt": expireAt})
+		if e := c.emailToWrite(ctx, telegramID); e != "" && existing.Email == "" {
+			body["email"] = e
+		}
+		// Внешний сквад подарку не положен: снимаем его, если он был.
+		body["externalSquadUuid"] = nil
+	}
+	body["trafficLimitBytes"] = limits.TrafficBytes
+	if limits.Strategy != "" {
+		body["trafficLimitStrategy"] = limits.Strategy
+	}
+	if limits.DeviceLimit > 0 {
+		body["hwidDeviceLimit"] = limits.DeviceLimit
+	}
+	if len(limits.InternalSquads) > 0 {
+		body["activeInternalSquads"] = append([]string(nil), limits.InternalSquads...)
+	}
+
+	resp, rerr := c.do(ctx, method, path, body)
+	if rerr != nil {
+		if requestNotSent(rerr) {
+			return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, rerr)
+		}
+		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteUncertain, rerr)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, classifyHTTP(resp))
+	}
+	var env struct {
+		Response panelUser `json:"response"`
+	}
+	if derr := json.NewDecoder(resp.Body).Decode(&env); derr != nil {
+		return "", "", fmt.Errorf("%w: разбор ответа панели: %v", ErrGiftWriteUncertain, derr)
+	}
+	c.noteUser(&env.Response)
+	if env.Response.SubscriptionURL == "" && env.Response.ref().Empty() {
+		return "", "", fmt.Errorf("%w: панель вернула пустой ответ", ErrGiftWriteUncertain)
+	}
+	gotExpire := env.Response.ExpireAt
+	if gotExpire == "" {
+		gotExpire = expireAt
+	}
+	return env.Response.SubscriptionURL, gotExpire, nil
 }
 
 // ExtendUserDays — покупка срока в днях (недельная подписка Tribute). Поправка
