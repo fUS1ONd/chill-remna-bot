@@ -98,6 +98,11 @@ func (b *base) ReserveGiftAttempt(ctx context.Context, code string, tgID int64, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Зависший держатель триала не должен навсегда запирать подарок.
+	if err := b.cleanupStaleTrialClaims(ctx, tx, now); err != nil {
+		return res, err
+	}
+
 	// Захватываем строку приглашения тем же способом, что и отзыв: пока
 	// попытка резервируется, отзыв ждёт, и наоборот.
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами

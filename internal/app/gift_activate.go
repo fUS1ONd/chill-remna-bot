@@ -116,10 +116,10 @@ func (a *App) lockGiftAccounts(ids []int64) func() {
 	}
 }
 
-// giftFinalizeContext — контекст для финализирующих записей в БД: отмена
+// finalizeDBContext — контекст для финализирующих записей в БД: отмена
 // запроса пользователя или таймаут панели не должны оставлять попытку
 // незавершённой или подарок неосвобождённым.
-func giftFinalizeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+func finalizeDBContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), giftFinalizeTimeout)
 }
 
@@ -310,7 +310,7 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 			return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 		}
 		a.log.Warn("подарок: панель отказала до записи", "tg_id", tgID, "err", grantErr)
-		dbCtx, cancel := giftFinalizeContext(ctx)
+		dbCtx, cancel := finalizeDBContext(ctx)
 		releaseErr := a.store.ReleaseGiftAttempt(dbCtx, code, tgID)
 		cancel()
 		if releaseErr != nil {
@@ -333,7 +333,7 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 		return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 	}
 
-	dbCtx, cancel := giftFinalizeContext(ctx)
+	dbCtx, cancel := finalizeDBContext(ctx)
 	_, completeErr := a.store.CompleteGiftActivation(dbCtx, code, tgID, now.Format(time.RFC3339), expireAt)
 	cancel()
 	if completeErr != nil {
@@ -452,7 +452,7 @@ func (a *App) giftHasAddSub(ctx context.Context, panel *remnawave.Client, tgID i
 }
 
 func (a *App) markGiftAttemptUncertain(ctx context.Context, code string, tgID int64, now time.Time) {
-	dbCtx, cancel := giftFinalizeContext(ctx)
+	dbCtx, cancel := finalizeDBContext(ctx)
 	defer cancel()
 	if err := a.store.MarkGiftAttemptUncertain(dbCtx, code, tgID, now.Format(time.RFC3339)); err != nil {
 		a.log.Warn("подарок: пометка сверки не записана", "tg_id", tgID, "err", err)

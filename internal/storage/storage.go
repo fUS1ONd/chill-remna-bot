@@ -103,6 +103,18 @@ type Storage interface {
 	// CompleteGiftActivation атомарно фиксирует успешную выдачу: получатель,
 	// Доступ, активация подарка и замена обычного триала однократно.
 	CompleteGiftActivation(ctx context.Context, code string, tgID int64, activatedAt, expireAt string) (*model.Invite, error)
+	// ReserveTrial атомарно проверяет историю текущего и связанных аккаунтов
+	// и занимает их до выдачи обычного триала, исключая вторую бесплатную
+	// выдачу (триал или подарок) в том числе в конкуренции.
+	ReserveTrial(ctx context.Context, tgID int64, now time.Time) (TrialReserveResult, error)
+	// CompleteTrial фиксирует успешный обычный триал и снимает его держатели.
+	CompleteTrial(ctx context.Context, claim string, tgID int64, usedAt, expireAt string) error
+	// ReleaseTrial снимает держатели триала после отказа без выдачи.
+	ReleaseTrial(ctx context.Context, claim string) error
+	// TrialBlocked сообщает, что у текущего или связанного аккаунта уже есть
+	// триал, подписка, подарок или идёт бесплатная выдача. Ошибка чтения не
+	// означает «можно выдавать».
+	TrialBlocked(ctx context.Context, tgID int64) (bool, error)
 
 	SetAutoPay(ctx context.Context, ap *model.AutoPay) error
 	UpdateAutoPaySnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error

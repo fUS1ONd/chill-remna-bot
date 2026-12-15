@@ -264,7 +264,7 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 		// истёкшем сроке подарок остаётся просроченным.
 		now := a.serverNow()
 		expired := giftDeadlinePassed(inv, now)
-		dbCtx, cancel := giftFinalizeContext(ctx)
+		dbCtx, cancel := finalizeDBContext(ctx)
 		releaseErr := st.ReleaseGiftAttempt(dbCtx, code, att.TelegramID)
 		if releaseErr == nil {
 			cancel()
@@ -314,7 +314,7 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 	if activatedAt == "" {
 		activatedAt = a.serverNow().UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
-	dbCtx, cancel := giftFinalizeContext(ctx)
+	dbCtx, cancel := finalizeDBContext(ctx)
 	_, completeErr := st.CompleteGiftActivation(dbCtx, code, att.TelegramID, activatedAt, expectedExpire)
 	if completeErr == nil {
 		cancel()

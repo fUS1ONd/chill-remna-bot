@@ -345,14 +345,7 @@ func (p *giftActivationPanel) applyWriteLocked(method string, body map[string]an
 func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if p.down {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"message":"panel unavailable"}`))
-			return
-		}
 		path := r.URL.Path
 
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
@@ -371,16 +364,38 @@ func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				body = map[string]any{}
 			}
+			p.mu.Lock()
+			if p.down {
+				p.mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"panel unavailable"}`))
+				return
+			}
 			p.writeAttempts++
 			p.writeBodies = append(p.writeBodies, body)
 			if p.writeStatus != 0 {
-				w.WriteHeader(p.writeStatus)
+				status := p.writeStatus
+				p.mu.Unlock()
+				w.WriteHeader(status)
 				_, _ = w.Write([]byte(`{"message":"panel refused"}`))
 				return
 			}
-			if p.beforeWrite != nil {
-				p.beforeWrite()
+			before := p.beforeWrite
+			p.mu.Unlock()
+			// Гейт до записи вызывается без удерживаемого p.mu: пока запрос
+			// ждёт на границе панели, соседние запросы должны получать
+			// чтения и отказы, а не замирать на замке имитатора.
+			if before != nil {
+				before()
 			}
+			p.mu.Lock()
+			if p.down {
+				p.mu.Unlock()
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"panel unavailable"}`))
+				return
+			}
+			defer p.mu.Unlock()
 			if path == "/api/users" {
 				u := p.applyWriteLocked(r.Method, body)
 				if u == nil {
@@ -406,6 +421,13 @@ func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 			return
 		}
 
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.down {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"panel unavailable"}`))
+			return
+		}
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"message":"not found"}`))

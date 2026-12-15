@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -221,4 +222,120 @@ func (s *fakeStore) CompleteGiftActivation(_ context.Context, code string, tgID 
 	u.GiftEntry = false
 	cp := *inv
 	return &cp, nil
+}
+
+// ReserveTrial повторяет атомарную проверку истории и держателей реального
+// хранилища: общий с подарком map giftAttemptAccounts не даёт второй
+// бесплатной выдачи (триала или подарка) по тому же или связанному аккаунту.
+func (s *fakeStore) ReserveTrial(_ context.Context, tgID int64, now time.Time) (storage.TrialReserveResult, error) {
+	var res storage.TrialReserveResult
+	if tgID == 0 {
+		return res, errors.New("storage: пустой получатель триала")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hist, err := s.giftHistoryLocked(tgID)
+	if err != nil {
+		return res, err
+	}
+	if s.trialBlockedLocked(hist.IDs) {
+		res.Status = storage.TrialReserveUnavailable
+		return res, nil
+	}
+	if s.giftAttemptAccounts == nil {
+		s.giftAttemptAccounts = map[int64]string{}
+	}
+	ids := append([]int64(nil), hist.IDs...)
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		if id == 0 {
+			continue
+		}
+		if s.giftAttemptAccounts[id] != "" {
+			res.Status = storage.TrialReserveBusy
+			return res, nil
+		}
+	}
+	code := fmt.Sprintf("trial:%d:%d", tgID, now.UTC().UnixNano())
+	for _, id := range ids {
+		if id != 0 {
+			s.giftAttemptAccounts[id] = code
+		}
+	}
+	res.Status = storage.TrialReserveOK
+	res.Claim = code
+	return res, nil
+}
+
+func (s *fakeStore) trialBlockedLocked(ids []int64) bool {
+	for _, id := range ids {
+		if u := s.users[id]; u != nil && (u.TrialUsedAt != "" || u.SubExpireAt != "") {
+			return true
+		}
+		for _, inv := range s.invites {
+			if inv != nil && inv.GiftRecipient == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *fakeStore) TrialBlocked(_ context.Context, tgID int64) (bool, error) {
+	if tgID == 0 {
+		return false, errors.New("storage: пустой получатель триала")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	hist, err := s.giftHistoryLocked(tgID)
+	if err != nil {
+		return false, err
+	}
+	if s.trialBlockedLocked(hist.IDs) {
+		return true, nil
+	}
+	for _, id := range hist.IDs {
+		if id != 0 && s.giftAttemptAccounts[id] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *fakeStore) CompleteTrial(_ context.Context, claim string, tgID int64, usedAt, expireAt string) error {
+	if tgID == 0 {
+		return errors.New("storage: пустой получатель триала")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if claim != "" {
+		for id, code := range s.giftAttemptAccounts {
+			if code == claim {
+				delete(s.giftAttemptAccounts, id)
+			}
+		}
+	}
+	u := s.users[tgID]
+	if u == nil {
+		return fmt.Errorf("пользователь %d не найден", tgID)
+	}
+	u.TrialUsedAt = usedAt
+	u.SubExpireAt = expireAt
+	u.NotifyKind = "trial"
+	u.NotifySent = ""
+	return nil
+}
+
+func (s *fakeStore) ReleaseTrial(_ context.Context, claim string) error {
+	if claim == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, code := range s.giftAttemptAccounts {
+		if code == claim {
+			delete(s.giftAttemptAccounts, id)
+		}
+	}
+	return nil
 }
