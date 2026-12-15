@@ -74,6 +74,10 @@ type MiniProvider interface {
 	// cabinet — вход через кабинет (там новичков может одобрять админ).
 	// username и firstName — из подписи Telegram.
 	MiniStart(ctx context.Context, tgID int64, param, username, firstName string, cabinet bool) string
+	// GiftPreview — безопасный предпросмотр подарка по коду inv_ без входа и
+	// без расхода приглашения. Invite=true — код принадлежит обычному
+	// приглашению (не подарку), и страница продолжает обычный вход.
+	GiftPreview(ctx context.Context, code string) GiftPreviewDTO
 	// WebUI — выбранный дизайн и брендирование страниц.
 	WebUI() WebUIDTO
 	// BrandLogo — логотип, загруженный в бота (dark — для тёмной темы).

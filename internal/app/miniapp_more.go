@@ -45,6 +45,10 @@ func (a *App) MiniStart(ctx context.Context, tgID int64, param, username, firstN
 	param = strings.TrimSpace(param)
 	notice := ""
 	if code, ok := inviteParam(param); ok {
+		if a.isGiftInvite(ctx, code) {
+			// Подарок не активируется старым входом и не меняет аккаунт.
+			return ""
+		}
 		if msg, _ := a.redeemInvite(ctx, tgID, code, username, firstName); msg != "" {
 			notice = stripHTMLTags(msg)
 		}

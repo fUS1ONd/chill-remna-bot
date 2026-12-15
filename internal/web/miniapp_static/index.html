@@ -281,6 +281,8 @@ body.web .authwrap{max-width:480px;margin:0 auto}
 .authwrap .card{padding:20px}
 .authwrap .field{padding:14px 15px;font-size:15px}
 .authwrap .btn{height:50px}
+.giftcard .title{font-size:24px;line-height:1.2}
+.giftcard .giftp{margin:10px 0 0;color:var(--muted);font-size:14px;line-height:1.55}
 @media(min-width:700px){
   body.web .acctgrp{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;align-items:stretch;margin-bottom:16px}
   body.web .acctgrp>.ublock,body.web .acctgrp>.pass{margin-bottom:0}
@@ -421,6 +423,41 @@ function lsGet(k){try{return WEB?localStorage.getItem(k):null;}catch(e){return n
 function lsSet(k,v){try{if(!WEB)return;if(v)localStorage.setItem(k,v);else localStorage.removeItem(k);}catch(e){}}
 let STATE={balanceK:0,methods:[]};
 let backFn=null; // current back handler for TG BackButton
+/* Тексты экрана открытия подарка — одобренный образец 01-entry.html. */
+var GIFT_UI={
+  title:{
+    available:'🎁 30 дней VPN в подарок',
+    checking:'Проверяем подарок…',
+    no_code:'В ссылке нет кода',
+    invalid:'Подарок не найден',
+    expired:'Срок активации истёк',
+    revoked:'Подарок отозван',
+    activated:'Подарок уже активирован'
+  },
+  available1:'256 ГБ на два устройства. Без карты и автосписаний. Обход белых списков не входит.',
+  available2:'Подарок доступен, если у вас ещё не было подписки или пробного периода. Он заменяет обычный пробный период.',
+  deadline:'Активировать до {d}. 30 дней начнутся после активации.',
+  noDeadline:'30 дней начнутся после активации.',
+  checking:'Это займёт несколько секунд.',
+  no_code:'Откройте полную ссылку из сообщения с подарком.',
+  invalid:'Проверьте, что ссылка скопирована целиком, или попросите отправить её ещё раз.',
+  expired:'Забрать подарок можно было до {d}.',
+  expiredNoDeadline:'Забрать подарок больше нельзя.',
+  revoked:'Эта ссылка больше не действует. Свяжитесь с тем, кто отправил подарок.',
+  activated:'Второй раз забрать его нельзя. Если это были вы, откройте подписку в том же аккаунте.',
+  activate:'🎁 Активировать',
+  viaTelegram:'Через Telegram',
+  enterTelegram:'Войти через Telegram',
+  viaEmail:'По почте',
+  email:'Почта',
+  password:'Пароль',
+  signIn:'Войти',
+  register:'Зарегистрироваться',
+  forgot:'Забыли пароль?',
+  webNote:'Подтвердите почту, затем нажмите «Активировать». Вход сам по себе подарок не расходует.',
+  feedbackWeb:'Дальше — подтверждение почты и возврат к подарку.',
+  feedbackTelegram:'Дальше — проверка права на подарок и выдача VPN.'
+};
 // Кабинет в браузере на широком экране: меню слева и раскладка по колонкам.
 // Узкий экран и мини-апп в Telegram остаются как были.
 var DESKMQ=null;try{DESKMQ=WEB&&window.matchMedia?window.matchMedia('(min-width:960px)'):null;}catch(e){}
@@ -1805,6 +1842,57 @@ async function cabEmail(path,el){
 function cabLogin(el){cabEmail('/api/cabinet/auth/login',el);}
 function cabRegister(el){cabEmail('/api/cabinet/auth/register',el);}
 
+/* ---- экран открытия подарка (общий для Telegram и кабинета) ---- */
+function giftCardHTML(state,deadline){
+  var title=GIFT_UI.title[state]||GIFT_UI.title.invalid;
+  var h='<div class="card hero glow authcard giftcard"><div class="top"><span class="status">'+IC.gift+' Подарок</span></div>'+
+    '<div class="title">'+esc(title)+'</div>';
+  if(state==='available'){
+    h+='<p class="giftp">'+esc(GIFT_UI.available1)+'</p><p class="giftp">'+esc(GIFT_UI.available2)+'</p>'+
+      '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+  }else if(state==='expired'){
+    h+='<p class="giftp">'+esc(deadline?GIFT_UI.expired.replace('{d}',deadline):GIFT_UI.expiredNoDeadline)+'</p>';
+  }else{
+    h+='<p class="giftp">'+esc(GIFT_UI[state]||GIFT_UI.invalid)+'</p>';
+  }
+  return h+'</div>';
+}
+async function renderGiftScreen(dto,code){
+  var state=(dto&&dto.state)||'invalid';
+  var deadline=(dto&&dto.deadline)||'';
+  PAGE=null;
+  setBack(null);
+  balchip.style.display='none';balchip.innerHTML='';
+  var h='<div class="stagger"><div class="authwrap">'+giftCardHTML(state,deadline);
+  if(state==='available'&&!TOKEN){
+    h+='<div class="sec-title">'+IC.bolt+esc(GIFT_UI.viaTelegram)+'</div><div class="tgwrap"><div id="tglogin"></div></div>'+
+      '<div class="sec-title">'+IC.tag+esc(GIFT_UI.viaEmail)+'</div><div class="card">'+
+      '<input id="lemail" class="field" type="email" placeholder="'+esc(GIFT_UI.email)+'" autocomplete="email">'+
+      '<input id="lpass" class="field" style="margin-top:10px" type="password" placeholder="'+esc(GIFT_UI.password)+'" autocomplete="current-password">'+
+      '<button class="btn" style="margin-top:10px" onclick="cabLogin(this)">'+IC.check+esc(GIFT_UI.signIn)+'</button>'+
+      '<button class="btn sec" style="margin-top:10px" onclick="cabRegister(this)">'+IC.plus+esc(GIFT_UI.register)+'</button>'+
+      '<button class="btn ghost" style="margin-top:10px" onclick="openForgot()">'+esc(GIFT_UI.forgot)+'</button>'+
+      '<div class="hint" style="margin-top:8px;font-size:12px">'+esc(GIFT_UI.webNote)+'</div></div>';
+  }else if(state==='available'&&TOKEN){
+    h+='<button class="btn" style="margin-top:12px" onclick="giftWebNext(this)">'+esc(GIFT_UI.activate)+'</button>'+
+      '<div id="giftFeedback" class="hint center"></div>';
+  }
+  h+='</div></div>';
+  NOFX=true;
+  view(h,null);
+  if(state==='available'&&!TOKEN){
+    var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
+    if(!document.getElementById('lemail'))return;
+    mountChat(cfg.chat_src);
+    TG_CFG=cfg;
+    if(cfg.client_id||cfg.bot_username)mountTGWidget('tglogin','onTGAuth',GIFT_UI.enterTelegram);
+  }
+}
+function giftWebNext(el){
+  var f=document.getElementById('giftFeedback');
+  if(f)f.textContent=GIFT_UI.feedbackWeb;
+}
+
 /* ---- вход по ссылке ---- */
 // promo_ и plan_ разбираются здесь; ref_ и inv_ — на сервере при входе.
 async function handleStart(s){
@@ -1851,6 +1939,7 @@ async function boot(){
     if(WEB){
       // Параметр ссылки хранится до входа: вход через Telegram и регистрация
       // берут его оттуда.
+      var gi=giftURLInv();
       var sp=startParams();if(sp)lsSet('cab_start',sp);
       // Ссылки из писем разбираются до всего остального: человек мог прийти по
       // ним, ещё не будучи залогиненным, и до кабинета ему тогда не добраться.
@@ -1858,8 +1947,21 @@ async function boot(){
       if(vTok)await runVerifyLink(vTok);
       var rTok=linkParam('reset');
       if(rTok){dropQuery();openReset(rTok);return;}
-      if(sp)dropQuery();
+      if(sp||gi)dropQuery();
       if(!TOKEN)TOKEN=getStoredToken();
+      var giftCode=null;
+      if(gi)giftCode=gi.code;
+      else{var gs=giftStartInv(lsGet('cab_start'));if(gs!==null)giftCode=gs;}
+      if(giftCode!==null){
+        NOFX=true;
+        await renderGiftScreen({state:'checking'},giftCode);
+        var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
+        if(!(gdto&&gdto.invite)){
+          STATE.giftCode=giftCode;
+          await renderGiftScreen(gdto||{state:'invalid'},giftCode);
+          return;
+        }
+      }
       if(!TOKEN){NOFX=true;renderLogin();return;}
       start=lsGet('cab_start')||'';
     }else if(!tg||!tg.initData){view('<div class="card err">Откройте через Telegram.</div>',null);return;}

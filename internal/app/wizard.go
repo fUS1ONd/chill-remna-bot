@@ -128,7 +128,8 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	// «Убрать» отвечает на нажатие сам: удалить старое сообщение Telegram
 	// может не дать, и это нужно показать всплывающей надписью.
 	removing := cq.Data == cbClose+":close"
-	if !removing {
+	giftCallback := strings.HasPrefix(cq.Data, cbGift+":")
+	if !removing && !giftCallback {
 		a.msg.AnswerCallback(ctx, cq.ID)
 	}
 	chatID := cq.From.ID
@@ -138,6 +139,17 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	}
 	isAdmin := chatID == a.cfg.AdminID
 	a.rememberUser(ctx, chatID, cq.From.Username, cq.From.FirstName)
+	if giftCallback {
+		// Экран подарка открыт и человеку без Доступа: его кнопка не должна
+		// упираться в отказ закрытого входа.
+		if a.userBlocked(ctx, chatID) {
+			a.send(ctx, chatID, i18n.T(a.lang(chatID), "user.you_blocked"))
+			a.msg.AnswerCallback(ctx, cq.ID)
+			return
+		}
+		a.onGiftCallback(ctx, chatID, cq)
+		return
+	}
 	if a.denyAccess(ctx, chatID, isAdmin) {
 		if removing {
 			a.msg.AnswerCallback(ctx, cq.ID)

@@ -134,7 +134,7 @@ func (a *App) revokeUserInviteOf(ctx context.Context, uid int64, code string) {
 		return
 	}
 	if err := a.store.RevokeInvite(ctx, code); err != nil {
-		a.log.Warn("uinv: отзыв владельцем из карточки", "code", code, "err", err)
+		a.log.Warn("uinv: отзыв владельцем из карточки", "err", err)
 	}
 }
 

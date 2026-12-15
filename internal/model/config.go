@@ -80,6 +80,13 @@ type Invite struct {
 	CreatedBy int64
 	// Grant — что выдаёт активация; пусто при записи — InviteGrantAccess.
 	Grant string
+	// Поля подарочного приглашения (Grant == InviteGrantGift). Хранятся
+	// отдельно в gift_invites, чтобы не ломать существующие приглашения.
+	GiftBatch       string
+	GiftNumber      int
+	GiftState       string
+	GiftRecipient   int64
+	GiftActivatedAt string
 }
 
 // FromUser — Автор приглашения пользователь, а не владелец.
@@ -92,12 +99,59 @@ const (
 	// InviteGrantPerpetual — Безлимит-приглашение: Доступ и Бессрочная
 	// подписка. Создаёт только владелец.
 	InviteGrantPerpetual = "perpetual"
+	// InviteGrantGift — подарочное приглашение: открывает экран подарка и
+	// активируется только отдельной операцией выдачи.
+	InviteGrantGift = "gift"
 )
 
 // Perpetual — Безлимит-приглашение. Приглашение от пользователя им не бывает,
 // что бы ни лежало в базе.
 func (i *Invite) Perpetual() bool {
 	return i != nil && i.CreatedBy == 0 && i.Grant == InviteGrantPerpetual
+}
+
+// Gift — подарочное приглашение.
+func (i *Invite) Gift() bool {
+	return i != nil && i.Grant == InviteGrantGift
+}
+
+// Состояния подарочного приглашения для экрана открытия. Хранимое состояние
+// (GiftState) дополняется отзывом, отметкой об активации и сроком.
+const (
+	GiftStatusAvailable = "available"
+	GiftStatusChecking  = "checking"
+	GiftStatusNoCode    = "no_code"
+	GiftStatusInvalid   = "invalid"
+	GiftStatusExpired   = "expired"
+	GiftStatusRevoked   = "revoked"
+	GiftStatusActivated = "activated"
+)
+
+// Хранимые состояния подарочного приглашения.
+const (
+	GiftStateAvailable = "available"
+	GiftStateActivated = "activated"
+	GiftStateRevoked   = "revoked"
+)
+
+// GiftStatus возвращает состояние подарка на момент now для безопасного
+// предпросмотра. Не-подарок всегда недействителен.
+func (i *Invite) GiftStatus(now time.Time) string {
+	if !i.Gift() {
+		return GiftStatusInvalid
+	}
+	if i.Revoked || i.GiftState == GiftStateRevoked {
+		return GiftStatusRevoked
+	}
+	if i.GiftState == GiftStateActivated || i.GiftActivatedAt != "" || i.GiftRecipient != 0 || i.Used > 0 {
+		return GiftStatusActivated
+	}
+	if i.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339, i.ExpiresAt); err == nil && !exp.After(now) {
+			return GiftStatusExpired
+		}
+	}
+	return GiftStatusAvailable
 }
 
 // UserInviteStats — счётчики Приглашений пользователей для владельца:

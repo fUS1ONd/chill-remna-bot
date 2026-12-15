@@ -31,6 +31,32 @@ function serverStart(s){
   var t=String(s||'').split('\n');
   return t.filter(function(x){return x.indexOf('inv_')===0;})[0]||t.filter(function(x){return x.indexOf('ref_')===0;})[0]||'';
 }
+// Код подарка из адресной строки кабинета: ?inv=<код> или ?start=inv_<код>.
+// Возвращает {code} даже для пустого ?inv= (экран «В ссылке нет кода»), null —
+// если параметра нет вовсе.
+function giftURLInv(){
+  try{
+    var q=new URLSearchParams(location.search);
+    if(q.has('inv'))return {code:String(q.get('inv')||'').replace(/\s/g,'').slice(0,64)};
+    var s=q.get('start')||'';
+    if(s.indexOf('inv_')===0)return {code:s.slice(4).replace(/\s/g,'').slice(0,64)};
+  }catch(e){}
+  return null;
+}
+// Код подарка из сохранённого start-параметра (переживает вход и перезагрузку
+// после входа/подтверждения почты). null — ссылки на приглашение там нет.
+function giftStartInv(s){
+  var t=String(s||'').split('\n');
+  for(var i=0;i<t.length;i++)if(t[i].indexOf('inv_')===0)return t[i].slice(4);
+  return null;
+}
+// Безопасный предпросмотр подарка: без авторизации, ничего не списывает.
+function giftPreview(code){
+  return fetch('/api/cabinet/gift?inv='+encodeURIComponent(code||''),{headers:{'Accept':'application/json'}}).then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    return r.json();
+  });
+}
 function setDesk(){DESK=!!(DESKMQ&&DESKMQ.matches);try{document.body.classList.toggle('desk',DESK);}catch(e){}}
 function avaHTML(ini){return AVA&&AVA_ID&&AVA_ID===avaID()?'<img src="'+AVA+'" alt="">':esc(ini);}
 function loadAva(){

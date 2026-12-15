@@ -200,6 +200,11 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 	lk := &a.redeemLk[extLockIndex(strconv.FormatInt(chatID, 10))]
 	lk.Lock()
 	defer lk.Unlock()
+	inv, err := a.store.GetInvite(ctx, code)
+	if err == nil && inv != nil && inv.Gift() {
+		// Подарок не расходуется обычным входом и Доступ не выдаёт.
+		return "", false
+	}
 	// Забаненный не должен сжигать активацию чужого приглашения.
 	if a.userBlocked(ctx, chatID) {
 		return "", false
@@ -212,7 +217,6 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 			return "", false
 		}
 	}
-	inv, err := a.store.GetInvite(ctx, code)
 	if a.accessGranted(ctx, chatID) {
 		// Доступ уже есть — обычное приглашение не тратим. Безлимит-приглашение
 		// тратится и повышает до Бессрочной, если её ещё нет.
@@ -221,7 +225,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 		}
 		if ok, uerr := a.store.UseInvite(ctx, code, chatID, false); uerr != nil || !ok {
 			if uerr != nil {
-				a.log.Warn("invite: активация", "code", code, "err", uerr)
+				a.log.Warn("invite: активация", "err", uerr)
 			}
 			return i18n.T(lang, "inv.bad"), true
 		}
@@ -238,7 +242,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 		bad = "uinv.bad"
 	}
 	if err != nil {
-		a.log.Warn("invite: чтение", "code", code, "err", err)
+		a.log.Warn("invite: чтение", "err", err)
 		return i18n.T(lang, bad), false
 	}
 	// Пауза: тумблер выключен, Автор заблокирован или лишён Доступа.
@@ -247,7 +251,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 	}
 	ok, err := a.store.UseInvite(ctx, code, chatID, false)
 	if err != nil {
-		a.log.Warn("invite: активация", "code", code, "err", err)
+		a.log.Warn("invite: активация", "err", err)
 		return i18n.T(lang, bad), false
 	}
 	if !ok {
@@ -269,7 +273,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 		a.log.Error("invite: выдача доступа", "tg_id", chatID, "err", err)
 		return i18n.T(lang, "inv.grant_failed"), false
 	}
-	a.log.Info("invite: доступ выдан", "tg_id", chatID, "code", code, "author", author)
+	a.log.Info("invite: доступ выдан", "tg_id", chatID, "author", author)
 	if inv.Perpetual() {
 		return a.grantPerpetualByInvite(ctx, chatID, code), true
 	}
@@ -383,7 +387,7 @@ func (a *App) markOpenInvite(ctx context.Context, chatID int64, code string) {
 		return
 	}
 	if _, err := a.store.UseInvite(ctx, code, chatID, true); err != nil {
-		a.log.Warn("invite: запись пришедшего", "code", code, "err", err)
+		a.log.Warn("invite: запись пришедшего", "err", err)
 	}
 }
 

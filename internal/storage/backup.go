@@ -73,6 +73,7 @@ var backupTables = []string{
 	"whitelist",
 	"invites",
 	"invite_uses",
+	"gift_invites",
 	"receipts",
 	"media_cache",
 	"torrent_reports",

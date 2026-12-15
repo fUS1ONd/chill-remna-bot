@@ -115,7 +115,7 @@ func (a *App) createUserInvite(ctx context.Context, chatID int64) (*model.Invite
 		a.log.Warn("user invite: создание", "tg_id", chatID, "err", err)
 		return nil, "uinv.fail"
 	}
-	a.log.Info("user invite: создано", "tg_id", chatID, "code", inv.Code)
+	a.log.Info("user invite: создано", "tg_id", chatID)
 	return inv, ""
 }
 
@@ -258,7 +258,7 @@ func (a *App) revokeUserInvite(ctx context.Context, chatID int64, code string) b
 	}
 	ok, err := a.store.RevokeInviteBy(ctx, code, chatID)
 	if err != nil {
-		a.log.Warn("user invite: отзыв", "tg_id", chatID, "code", code, "err", err)
+		a.log.Warn("user invite: отзыв", "tg_id", chatID, "err", err)
 	}
 	return ok
 }

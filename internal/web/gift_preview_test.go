@@ -1,6 +1,10 @@
 package web
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -44,5 +48,46 @@ func TestGiftPreviewPagesMatchApprovedMockup(t *testing.T) {
 				t.Errorf("%s: нет текста/кнопки образца %q", page, w)
 			}
 		}
+	}
+}
+
+func (f *fakeMini) GiftPreview(_ context.Context, code string) GiftPreviewDTO {
+	f.giftCode = code
+	if f.giftResp.State == "" && !f.giftResp.Invite {
+		return GiftPreviewDTO{State: "invalid"}
+	}
+	return f.giftResp
+}
+
+// Публичная ручка предпросмотра отдаёт состояние и срок, не эхо-ит код и
+// работает без входа.
+func TestGiftPreviewEndpoint(t *testing.T) {
+	f := &fakeMini{giftResp: GiftPreviewDTO{State: "available", Deadline: "14 января 2027, 18:00 МСК"}}
+	h := gateServer(t, f)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, gateReq(http.MethodGet, "/api/cabinet/gift?inv=GiftSecretCode", "", "", "203.0.113.90"))
+	if w.Code != http.StatusOK || f.giftCode != "GiftSecretCode" {
+		t.Fatalf("предпросмотр: код %d, передан код %q", w.Code, f.giftCode)
+	}
+	var got GiftPreviewDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "available" || got.Deadline != "14 января 2027, 18:00 МСК" {
+		t.Fatalf("ответ предпросмотра: %+v", got)
+	}
+	if strings.Contains(w.Body.String(), "GiftSecretCode") {
+		t.Fatalf("код вернулся в ответе: %s", w.Body.String())
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("кеширование ответа: %q", w.Header().Get("Cache-Control"))
+	}
+
+	// Пустой ?inv= отдаётся приложению как пустой код (состояние «нет кода»).
+	f.giftResp = GiftPreviewDTO{State: "no_code"}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, gateReq(http.MethodGet, "/api/cabinet/gift?inv=", "", "", "203.0.113.91"))
+	if w.Code != http.StatusOK || f.giftCode != "" {
+		t.Fatalf("пустой код: код %d, передан %q", w.Code, f.giftCode)
 	}
 }

@@ -211,6 +211,8 @@ var accountTables = []struct{ table, col string }{
 	// вставали на паузу. И его собственная активация — для учёта владельца.
 	{"invites", "created_by"},
 	{"invite_uses", "telegram_id"},
+	// Получатель подарка переезжает вместе с аккаунтом при привязке Telegram.
+	{"gift_invites", "gift_recipient"},
 }
 
 // MoveAccount переносит аккаунт с одного идентификатора на другой одной

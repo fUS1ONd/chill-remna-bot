@@ -40,6 +40,9 @@ type fakeMini struct {
 
 	accessAsked   int
 	approvalAsked int
+	// giftCode, giftResp — что дошло до GiftPreview и что он вернул.
+	giftCode string
+	giftResp GiftPreviewDTO
 }
 
 const fakeBotToken = "123456:TESTTOKEN"

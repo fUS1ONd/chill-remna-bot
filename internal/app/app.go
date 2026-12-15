@@ -966,7 +966,12 @@ func (a *App) handleMessage(ctx context.Context, m *models.Message) {
 	// Ссылка-приглашение обрабатывается ДО проверки режима публичности: иначе
 	// приглашённый упрётся в «нужно приглашение» и ссылка никогда не сработает.
 	if !isAdmin && strings.HasPrefix(text, "/start ") {
-		if code, isInv := inviteParam(strings.TrimPrefix(text, "/start ")); isInv {
+		payload := strings.TrimSpace(strings.TrimPrefix(text, "/start "))
+		if a.openGiftStart(ctx, chatID, payload) {
+			a.msg.Delete(ctx, chatID, m.ID)
+			return
+		}
+		if code, isInv := inviteParam(payload); isInv {
 			if msg, ok := a.redeemInvite(ctx, chatID, code, username, firstName); msg != "" {
 				a.msg.Delete(ctx, chatID, m.ID)
 				a.send(ctx, chatID, msg)

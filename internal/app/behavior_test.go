@@ -559,6 +559,9 @@ func (s *fakeStore) CreateInvite(_ context.Context, inv *model.Invite) error {
 	if inv.Grant == "" {
 		inv.Grant = model.InviteGrantAccess
 	}
+	if inv.Gift() && inv.GiftState == "" {
+		inv.GiftState = model.GiftStateAvailable
+	}
 	if inv.CreatedAt == "" {
 		inv.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -643,7 +646,7 @@ func (s *fakeStore) UseInvite(_ context.Context, code string, telegramID int64, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inv := s.invites[code]
-	if inv == nil || inv.Revoked || (!open && !inv.Active(time.Now().UTC())) {
+	if inv == nil || inv.Gift() || inv.Revoked || (!open && !inv.Active(time.Now().UTC())) {
 		return false, nil
 	}
 	seen := false

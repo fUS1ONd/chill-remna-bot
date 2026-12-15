@@ -188,11 +188,12 @@ func TestGiftOpen_StatesMatchMockup(t *testing.T) {
 		t.Fatal("неизвестный код выдал Доступ")
 	}
 	// Истёк.
-	createGift(t, fs, "expiredgift", time.Now().UTC().Add(-time.Minute), nil)
+	expiredAt := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	createGift(t, fs, "expiredgift", expiredAt, nil)
 	before = len(fm.texts)
 	a.handleMessage(ctx, msgText(1000000912, "/start inv_expiredgift"))
 	expired := strings.Join(fm.texts[before:], "\n")
-	for _, want := range []string{"Срок активации истёк", "Забрать подарок можно было до " + formatGiftTestDeadline(deadline) + "."} {
+	for _, want := range []string{"Срок активации истёк", "Забрать подарок можно было до " + formatGiftTestDeadline(expiredAt) + "."} {
 		if !strings.Contains(expired, want) {
 			t.Fatalf("истёк: нет %q:\n%s", want, expired)
 		}
@@ -270,6 +271,59 @@ func TestGiftOpen_OldHandlersDoNotSpendOrGrant(t *testing.T) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
 	}
 	_ = fm
+}
+
+func TestGiftPreview_SafeStatesAndNoMutation(t *testing.T) {
+	a, _, fs, logs := giftOpenTestApp(t)
+	ctx := context.Background()
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	createGift(t, fs, "previewgift", deadline, nil)
+
+	dto := a.GiftPreview(ctx, " PREVIEWGIFT ")
+	if dto.State != model.GiftStatusAvailable || dto.Deadline != "14 января 2027, 18:00 МСК" || dto.Invite {
+		t.Fatalf("доступный подарок: %+v", dto)
+	}
+	if inv, _ := fs.GetInvite(ctx, "previewgift"); inv == nil || inv.Used != 0 || inv.GiftState != model.GiftStateAvailable {
+		t.Fatalf("предпросмотр изменил подарок: %+v", inv)
+	}
+	if a.accessGranted(ctx, 1000000930) {
+		t.Fatal("предпросмотр выдал Доступ")
+	}
+	if dto := a.GiftPreview(ctx, ""); dto.State != model.GiftStatusNoCode {
+		t.Fatalf("пустой код: %+v", dto)
+	}
+	if dto := a.GiftPreview(ctx, "nosuch"); dto.State != model.GiftStatusInvalid {
+		t.Fatalf("неизвестный код: %+v", dto)
+	}
+	if dto := a.GiftPreview(ctx, strings.Repeat("x", 65)); dto.State != model.GiftStatusInvalid {
+		t.Fatalf("слишком длинный код: %+v", dto)
+	}
+	if err := fs.CreateInvite(ctx, &model.Invite{Code: "normalinv", MaxUses: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if dto := a.GiftPreview(ctx, "normalinv"); !dto.Invite || dto.State != "" {
+		t.Fatalf("обычное приглашение: %+v", dto)
+	}
+	createGift(t, fs, "expiredpreview", time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC), nil)
+	if dto := a.GiftPreview(ctx, "expiredpreview"); dto.State != model.GiftStatusExpired ||
+		dto.Deadline != "1 декабря 2026, 18:00 МСК" {
+		t.Fatalf("истёкший подарок: %+v", dto)
+	}
+	createGift(t, fs, "revokedpreview", deadline, func(inv *model.Invite) { inv.Revoked = true })
+	if dto := a.GiftPreview(ctx, "revokedpreview"); dto.State != model.GiftStatusRevoked {
+		t.Fatalf("отозванный подарок: %+v", dto)
+	}
+	createGift(t, fs, "activatedpreview", deadline, func(inv *model.Invite) {
+		inv.GiftState = model.GiftStateActivated
+		inv.GiftRecipient = 1000000931
+		inv.GiftActivatedAt = time.Now().UTC().Format(time.RFC3339)
+	})
+	if dto := a.GiftPreview(ctx, "activatedpreview"); dto.State != model.GiftStatusActivated {
+		t.Fatalf("активированный подарок: %+v", dto)
+	}
+	if strings.Contains(logs.String(), "previewgift") || strings.Contains(logs.String(), "PREVIEWGIFT") {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
 }
 
 func containsString(list []string, want string) bool {

@@ -78,6 +78,7 @@ body.web .top .in{max-width:980px}
 /* карточки и списки */
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;margin-top:12px;box-shadow:var(--shadow)}
 .card.flat{box-shadow:none}
+.giftcard .giftp{margin:10px 0 0;color:var(--muted);font-size:14px;line-height:1.55}
 .h1{font-size:26px;font-weight:750;letter-spacing:-.5px;line-height:1.15}
 .h2{font-size:19px;font-weight:700;letter-spacing:-.3px}
 .lbl{font-size:12.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
@@ -337,6 +338,41 @@ var DESKMQ=null;try{DESKMQ=WEB&&window.matchMedia?window.matchMedia('(min-width:
 var DESK=false,SECT=null;
 var CUR=null; // текущий экран {name,arg}
 var POLL=null;
+/* Тексты экрана открытия подарка — одобренный образец 01-entry.html. */
+var GIFT_UI={
+  title:{
+    available:'🎁 30 дней VPN в подарок',
+    checking:'Проверяем подарок…',
+    no_code:'В ссылке нет кода',
+    invalid:'Подарок не найден',
+    expired:'Срок активации истёк',
+    revoked:'Подарок отозван',
+    activated:'Подарок уже активирован'
+  },
+  available1:'256 ГБ на два устройства. Без карты и автосписаний. Обход белых списков не входит.',
+  available2:'Подарок доступен, если у вас ещё не было подписки или пробного периода. Он заменяет обычный пробный период.',
+  deadline:'Активировать до {d}. 30 дней начнутся после активации.',
+  noDeadline:'30 дней начнутся после активации.',
+  checking:'Это займёт несколько секунд.',
+  no_code:'Откройте полную ссылку из сообщения с подарком.',
+  invalid:'Проверьте, что ссылка скопирована целиком, или попросите отправить её ещё раз.',
+  expired:'Забрать подарок можно было до {d}.',
+  expiredNoDeadline:'Забрать подарок больше нельзя.',
+  revoked:'Эта ссылка больше не действует. Свяжитесь с тем, кто отправил подарок.',
+  activated:'Второй раз забрать его нельзя. Если это были вы, откройте подписку в том же аккаунте.',
+  activate:'🎁 Активировать',
+  viaTelegram:'Через Telegram',
+  enterTelegram:'Войти через Telegram',
+  viaEmail:'По почте',
+  email:'Почта',
+  password:'Пароль',
+  signIn:'Войти',
+  register:'Зарегистрироваться',
+  forgot:'Забыли пароль?',
+  webNote:'Подтвердите почту, затем нажмите «Активировать». Вход сам по себе подарок не расходует.',
+  feedbackWeb:'Дальше — подтверждение почты и возврат к подарку.',
+  feedbackTelegram:'Дальше — проверка права на подарок и выдача VPN.'
+};
 
 /* ---------- тексты ---------- */
 var L={ru:{
@@ -592,7 +628,7 @@ function goBack(){haptic();if(!STACK.length){goHome();return;}CUR=STACK.pop();SC
 function goHome(){if(WEB&&!TOKEN){renderLogin();return;}STACK=[];CUR={name:'home'};SCREENS.home();}
 function rerender(){if(CUR)SCREENS[CUR.name](CUR.arg);}
 function startGate(x){return x&&x.name==='legalgate'&&!x.arg;}
-function sideOn(){if(DESK&&TOKEN&&BOOTING&&!STATE.me)return true;return !!(DESK&&TOKEN&&STATE.me&&CUR&&CUR.name!=='login'&&CUR.name!=='forgot'&&!startGate(CUR)&&!STACK.some(startGate));}
+function sideOn(){if(DESK&&TOKEN&&BOOTING&&!STATE.me)return true;return !!(DESK&&TOKEN&&STATE.me&&CUR&&CUR.name!=='login'&&CUR.name!=='forgot'&&CUR.name!=='gift'&&!startGate(CUR)&&!STACK.some(startGate));}
 // Раздел меню для открытого экрана; экран без своего раздела оставляет прежний.
 var SECTS={traffic:'home',packpay:'home',home:'home',plans:'plans',plan:'plans',checkout:'plans',wallet:'wallet',promo:'wallet',connect:'connect',devices:'devices',ref:'ref',uinv:'uinv',account:'account',docs:'docs',doc:'docs',theme:'account'};
 // К списку тарифов с экрана тарифа: пришли из списка — просто назад, иначе
@@ -1437,6 +1473,56 @@ async function changePass(el){
 }
 function logout(){store('cab_tok',null);TOKEN=null;STATE={balanceK:0,methods:[],plans:[],menu:{},sub:{},lang:STATE.lang};paintBalance();renderLogin();}
 
+/* ---------- экран открытия подарка ---------- */
+function giftCardHTML(state,deadline){
+  var title=GIFT_UI.title[state]||GIFT_UI.title.invalid;
+  var h='<div class="card giftcard"><div class="lbl">🎁 Подарок</div>'+
+    '<h2 class="h2" style="margin-top:8px">'+esc(title)+'</h2>';
+  if(state==='available'){
+    h+='<p class="giftp">'+esc(GIFT_UI.available1)+'</p><p class="giftp">'+esc(GIFT_UI.available2)+'</p>'+
+      '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+  }else if(state==='expired'){
+    h+='<p class="giftp">'+esc(deadline?GIFT_UI.expired.replace('{d}',deadline):GIFT_UI.expiredNoDeadline)+'</p>';
+  }else{
+    h+='<p class="giftp">'+esc(GIFT_UI[state]||GIFT_UI.invalid)+'</p>';
+  }
+  return h+'</div>';
+}
+async function renderGiftScreen(dto,code){
+  var state=(dto&&dto.state)||'invalid';
+  var deadline=(dto&&dto.deadline)||'';
+  STACK=[];CUR={name:'gift'};setBack(false);
+  var bal=document.getElementById('bal');if(bal){bal.style.display='none';bal.innerHTML='';}
+  renderSide(false);
+  var h='<div class="narrow">'+giftCardHTML(state,deadline);
+  if(state==='available'&&!TOKEN){
+    h+='<div class="sect">'+esc(GIFT_UI.viaTelegram)+'</div><div class="card flat" style="margin-top:0"><div class="tgw" id="tglogin" style="margin-top:0"></div></div>'+
+      '<div class="sect">'+esc(GIFT_UI.viaEmail)+'</div><div class="card flat stack" style="margin-top:0">'+
+      '<input id="le" class="field" type="email" autocomplete="email" placeholder="'+esc(GIFT_UI.email)+'">'+
+      '<input id="lp" class="field" type="password" autocomplete="current-password" placeholder="'+esc(GIFT_UI.password)+'">'+
+      '<button class="btn" onclick="cabAuth(\'login\',this)">'+esc(GIFT_UI.signIn)+'</button>'+
+      '<button class="btn sec" onclick="cabAuth(\'register\',this)">'+esc(GIFT_UI.register)+'</button>'+
+      '<button class="btn ghost" onclick="go(\'forgot\')">'+esc(GIFT_UI.forgot)+'</button>'+
+      '<div class="hint">'+esc(GIFT_UI.webNote)+'</div></div>';
+  }else if(state==='available'&&TOKEN){
+    h+='<button class="btn" style="margin-top:12px" onclick="giftWebNext(this)">'+esc(GIFT_UI.activate)+'</button>'+
+      '<div id="giftFeedback" class="hint center"></div>';
+  }
+  h+='</div>';
+  view(h);
+  if(state==='available'&&!TOKEN){
+    var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
+    if(!document.getElementById('le'))return;
+    mountChat(cfg.chat_src);
+    TG_CFG=cfg;
+    if(cfg.client_id||cfg.bot_username)mountTG('tglogin','onTGAuth',GIFT_UI.enterTelegram);
+  }
+}
+function giftWebNext(el){
+  var f=document.getElementById('giftFeedback');
+  if(f)f.textContent=GIFT_UI.feedbackWeb;
+}
+
 /* ---------- вход в кабинет ---------- */
 async function renderLogin(){
   STACK=[];CUR={name:'login'};setBack(false);paintBalance();renderSide(false);
@@ -1531,11 +1617,25 @@ async function boot(){
     var start='';
     if(WEB){
       var q=new URLSearchParams(location.search);
+      var gi=giftURLInv();
       var sp=startParams();if(sp)store('cab_start',sp);
       var vt=q.get('verify');if(vt){dropQuery();try{await post('/api/cabinet/email/verify',{token:vt});toast(T('email_ok'),'ok');}catch(e){toast(e.message||T('link_bad'),'err');}}
       var rt=q.get('reset');if(rt){dropQuery();openReset(rt);return;}
-      if(sp)dropQuery();
+      if(sp||gi)dropQuery();
       if(!TOKEN)TOKEN=load('cab_tok');
+      var giftCode=null;
+      if(gi)giftCode=gi.code;
+      else{var gs=giftStartInv(load('cab_start'));if(gs!==null)giftCode=gs;}
+      if(giftCode!==null){
+        NOFX=true;
+        await renderGiftScreen({state:'checking'},giftCode);
+        var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
+        if(!(gdto&&gdto.invite)){
+          STATE.giftCode=giftCode;
+          await renderGiftScreen(gdto||{state:'invalid'},giftCode);
+          return;
+        }
+      }
       if(!TOKEN){NOFX=true;renderLogin();return;}
       start=load('cab_start')||'';
     }else{

@@ -2966,21 +2966,51 @@ func (b *base) CreateInvite(ctx context.Context, inv *model.Invite) error {
 	if inv.Grant == "" {
 		inv.Grant = model.InviteGrantAccess
 	}
+	if inv.Gift() && inv.GiftState == "" {
+		inv.GiftState = model.GiftStateAvailable
+	}
+	if !inv.Gift() {
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		_, err := b.db.ExecContext(ctx,
+			"INSERT INTO invites (code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind) "+
+				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
+			inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant)
+		return err
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-	_, err := b.db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO invites (code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind) "+
 			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
-		inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant)
-	return err
+		inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant); err != nil {
+		return err
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO gift_invites (code, gift_batch, gift_number, gift_state, gift_recipient, gift_activated_at) "+
+			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+")",
+		inv.Code, inv.GiftBatch, inv.GiftNumber, inv.GiftState, inv.GiftRecipient, inv.GiftActivatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // inviteCols — колонки приглашения в порядке scanInvite.
-const inviteCols = "code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind"
+const inviteCols = "i.code, i.max_uses, i.used, i.expires_at, i.created_at, i.revoked, i.note, i.created_by, i.grant_kind, " +
+	"COALESCE(g.gift_batch, ''), COALESCE(g.gift_number, 0), COALESCE(g.gift_state, ''), COALESCE(g.gift_recipient, 0), COALESCE(g.gift_activated_at, '')"
+
+// inviteFrom — источник приглашения вместе с полями подарка.
+const inviteFrom = " FROM invites i LEFT JOIN gift_invites g ON g.code = i.code"
 
 func scanInvite(sc interface{ Scan(...any) error }) (model.Invite, error) {
 	var inv model.Invite
 	var revoked int
-	err := sc.Scan(&inv.Code, &inv.MaxUses, &inv.Used, &inv.ExpiresAt, &inv.CreatedAt, &revoked, &inv.Note, &inv.CreatedBy, &inv.Grant)
+	err := sc.Scan(&inv.Code, &inv.MaxUses, &inv.Used, &inv.ExpiresAt, &inv.CreatedAt, &revoked, &inv.Note, &inv.CreatedBy, &inv.Grant,
+		&inv.GiftBatch, &inv.GiftNumber, &inv.GiftState, &inv.GiftRecipient, &inv.GiftActivatedAt)
 	inv.Revoked = revoked != 0
 	return inv, err
 }
@@ -3004,7 +3034,7 @@ func (b *base) queryInvites(ctx context.Context, q string, args ...any) ([]model
 
 func (b *base) GetInvite(ctx context.Context, code string) (*model.Invite, error) {
 	inv, err := scanInvite(b.db.QueryRowContext(ctx,
-		"SELECT "+inviteCols+" FROM invites WHERE code = "+b.ph(1), code))
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.code = "+b.ph(1), code))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -3015,13 +3045,13 @@ func (b *base) GetInvite(ctx context.Context, code string) (*model.Invite, error
 }
 
 func (b *base) ListInvites(ctx context.Context) ([]model.Invite, error) {
-	return b.queryInvites(ctx, "SELECT "+inviteCols+" FROM invites ORDER BY created_at DESC")
+	return b.queryInvites(ctx, "SELECT "+inviteCols+inviteFrom+" ORDER BY i.created_at DESC")
 }
 
 // ListInvitesBy — Приглашения одного Автора, свежие первыми.
 func (b *base) ListInvitesBy(ctx context.Context, author int64) ([]model.Invite, error) {
 	return b.queryInvites(ctx,
-		"SELECT "+inviteCols+" FROM invites WHERE created_by = "+b.ph(1)+" ORDER BY created_at DESC, code", author)
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.created_by = "+b.ph(1)+" ORDER BY i.created_at DESC, i.code", author)
 }
 
 // UseInvite тратит одну активацию приглашения и записывает, кто пришёл.
@@ -3052,7 +3082,7 @@ func (b *base) UseInvite(ctx context.Context, code string, telegramID int64, ope
 	if open && added == 0 {
 		return false, nil
 	}
-	q := "UPDATE invites SET used = used + 1 WHERE code = " + b.ph(1) + " AND revoked = 0"
+	q := "UPDATE invites SET used = used + 1 WHERE code = " + b.ph(1) + " AND revoked = 0 AND grant_kind <> 'gift'"
 	args := []any{code}
 	if !open {
 		q += " AND (max_uses <= 0 OR used < max_uses) AND (expires_at = '' OR expires_at > " + b.ph(2) + ")"
@@ -3156,6 +3186,9 @@ func (b *base) DeleteInvite(ctx context.Context, code string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, "DELETE FROM invite_uses WHERE code = "+b.ph(1), code); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM gift_invites WHERE code = "+b.ph(1), code); err != nil {
 		return err
 	}
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
