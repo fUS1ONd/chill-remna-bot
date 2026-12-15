@@ -1,6 +1,5 @@
 -- Стартовое значение счётчика — максимальный номер уже сохранённых подарков
--- (0 в новой базе). Повторный запуск не сбрасывает счётчик.
+-- (0 в новой базе). Повторный прогон при существующей строке ничего не меняет.
 INSERT INTO gift_counters (id, last_number)
-SELECT 1, COALESCE(MAX(gift_number), 0)
-FROM gift_invites
-WHERE NOT EXISTS (SELECT 1 FROM gift_counters WHERE id = 1)
+VALUES (1, (SELECT COALESCE(MAX(gift_number), 0) FROM gift_invites))
+ON CONFLICT (id) DO NOTHING

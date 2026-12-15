@@ -153,7 +153,7 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 		return
 	}
 	if a.denyAccess(ctx, chatID, isAdmin) {
-		if removing {
+		if removing || giftAdmCallback {
 			a.msg.AnswerCallback(ctx, cq.ID)
 		}
 		return

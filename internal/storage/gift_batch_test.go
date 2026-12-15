@@ -158,6 +158,68 @@ func TestGiftBatchConcurrentNumbersUnique(t *testing.T) {
 	})
 }
 
+// Повторный прогон seed-миграции счётчика и восстановление бэкапа не падают,
+// когда строка gift_counters(id=1) уже существует, и не сбрасывают счётчик.
+func TestGiftBatchSeedMigrationReplayAndRestore(t *testing.T) {
+	eachStore(t, func(t *testing.T, st Storage) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Second)
+		createdAt := now.Format(time.RFC3339)
+		expiresAt := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+		if err := st.SaveConfig(ctx, sampleConfig()); err != nil {
+			t.Fatal(err)
+		}
+		b1, err := st.CreateGiftBatch(ctx, "seed-batch", 2, createdAt, expiresAt, []string{"seedc1", "seedc2"})
+		if err != nil {
+			t.Fatalf("первая партия: %v", err)
+		}
+		if b1[0].GiftNumber != 1 || b1[1].GiftNumber != 2 {
+			t.Fatalf("номера первой партии: %d, %d", b1[0].GiftNumber, b1[1].GiftNumber)
+		}
+		b := baseOf(t, st)
+		counter := func() int64 {
+			t.Helper()
+			var last int64
+			if err := b.db.QueryRowContext(ctx, "SELECT last_number FROM gift_counters WHERE id = 1").Scan(&last); err != nil {
+				t.Fatalf("чтение gift_counters(id=1): %v", err)
+			}
+			return last
+		}
+		if got := counter(); got != 2 {
+			t.Fatalf("счётчик после первой партии: %d", got)
+		}
+
+		// Миграция -007 уже применена, строка счётчика существует: повторный
+		// прогон (например, после отката отметки) не должен падать на PK.
+		if _, err := b.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = -7"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Migrate(ctx); err != nil {
+			t.Fatalf("повторный прогон seed-миграции при существующей строке: %v", err)
+		}
+		if got := counter(); got != 2 {
+			t.Fatalf("повторный прогон миграции сбросил счётчик: %d", got)
+		}
+
+		// Бэкап с существующей строкой счётчика восстанавливается и сохраняет
+		// продолжение нумерации.
+		data := backupBytes(t, st)
+		if err := st.RestoreBackup(ctx, opener(data), nil); err != nil {
+			t.Fatalf("восстановление бэкапа с gift_counters(id=1): %v", err)
+		}
+		if got := counter(); got != 2 {
+			t.Fatalf("после восстановления счётчик равен %d", got)
+		}
+		b2, err := st.CreateGiftBatch(ctx, "after-restore", 1, createdAt, expiresAt, []string{"seedc3"})
+		if err != nil {
+			t.Fatalf("партия после восстановления: %v", err)
+		}
+		if b2[0].GiftNumber != 3 {
+			t.Fatalf("номер после восстановления: %d, ожидался 3", b2[0].GiftNumber)
+		}
+	})
+}
+
 func itoaTest(n int) string {
 	if n == 0 {
 		return "0"
