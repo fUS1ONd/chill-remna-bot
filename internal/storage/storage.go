@@ -70,6 +70,9 @@ type Storage interface {
 	// партии для повтора отправки TXT без выпуска новых подарков.
 	CreateGiftBatch(ctx context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error)
 	ListGiftBatch(ctx context.Context, batchID string) ([]model.Invite, error)
+	// GiftHistory — история текущего и известных связанных аккаунтов для
+	// проверки допуска к подарку. Ошибка чтения не означает «истории нет».
+	GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 
 	SetAutoPay(ctx context.Context, ap *model.AutoPay) error
 	UpdateAutoPaySnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error

@@ -166,6 +166,8 @@ type App struct {
 	// отсчитывается от события: после долгого простоя все накопленные записи
 	// оказались бы «просроченными» в первую же секунду.
 	bootAt time.Time
+	// now подменяет серверное время в проверках срока подарка; nil — time.Now.
+	now func() time.Time
 
 	rwSeen    map[string]time.Time
 	rwSweptAt time.Time

@@ -339,15 +339,17 @@ func TestGiftCheck_EligibleNewcomerAndAccessWithoutSubscription(t *testing.T) {
 	wantDeadline := formatGiftTestDeadline(deadline)
 
 	for _, c := range []struct {
-		name string
-		seed func(t *testing.T, fs *fakeStore, uid int64)
+		name   string
+		hasAcc bool
+		seed   func(t *testing.T, fs *fakeStore, uid int64)
 	}{
 		{
 			name: "новичок",
 			seed: func(t *testing.T, fs *fakeStore, uid int64) {},
 		},
 		{
-			name: "Доступ без подписок",
+			name:   "Доступ без подписок",
+			hasAcc: true,
 			seed: func(t *testing.T, fs *fakeStore, uid int64) {
 				_ = fs.UpsertUser(ctx, uid)
 				_ = fs.SetWhitelisted(ctx, uid, true)
@@ -382,7 +384,13 @@ func TestGiftCheck_EligibleNewcomerAndAccessWithoutSubscription(t *testing.T) {
 				t.Fatalf("на экране подходящего человека нет кнопки активации: %v", fm.lastKB)
 			}
 			assertGiftNotConsumed(t, fs, code)
-			assertGiftNoAccessGranted(t, a, fs, uid)
+			if c.hasAcc {
+				if u := fs.users[uid]; u == nil || !u.Whitelisted {
+					t.Fatalf("существующий Доступ потерян: %+v", u)
+				}
+			} else {
+				assertGiftNoAccessGranted(t, a, fs, uid)
+			}
 			if panel.writeCount() != 0 {
 				t.Fatalf("проверка выдала что-то в панели: %d", panel.writeCount())
 			}
@@ -619,4 +627,31 @@ func assertGiftNotConsumedForGift(t *testing.T, fs *fakeStore, code string) {
 	if inv.Used != 0 || inv.GiftState == model.GiftStateActivated || inv.GiftRecipient != 0 || inv.GiftActivatedAt != "" {
 		t.Fatalf("проверка потратила подарок: %+v", inv)
 	}
+}
+
+// Точная граница срока на серверных часах: за секунду до окончания ещё
+// допустимо, ровно в момент окончания — уже просрочено.
+func TestGiftCheck_ServerTimeExactBoundary(t *testing.T) {
+	ctx := context.Background()
+	panel := newFakeGiftPanel()
+	a, fm, fs, _ := giftCheckTestApp(t, panel)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	const code = "giftcheckexact"
+	createGift(t, fs, code, deadline, nil)
+	const uid = int64(1000002010)
+
+	now := deadline.Add(-time.Second)
+	a.now = func() time.Time { return now }
+	openGiftScreenFor(t, a, fm, uid, code)
+	got := pressGiftButtonFor(t, a, fm, uid, i18nRuBtnActivate)
+	requireGiftScreenText(t, got, giftTitle, giftTerms, giftEligible, formatGiftTestDeadline(deadline))
+	assertGiftNotConsumed(t, fs, code)
+
+	now = deadline
+	before := len(fm.texts)
+	a.handleCallback(ctx, cb(uid, cbGift+":act:"+code))
+	got = strings.Join(fm.texts[before:], "\n")
+	requireGiftScreenText(t, got, "Срок активации истёк", "Забрать подарок можно было до "+formatGiftTestDeadline(deadline)+".")
+	assertGiftNotConsumedForGift(t, fs, code)
+	assertGiftNoAccessGranted(t, a, fs, uid)
 }

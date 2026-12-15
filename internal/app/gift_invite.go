@@ -59,7 +59,7 @@ func (a *App) GiftPreview(ctx context.Context, code string) web.GiftPreviewDTO {
 		return web.GiftPreviewDTO{Invite: true}
 	}
 	return web.GiftPreviewDTO{
-		State:    inv.GiftStatus(time.Now().UTC()),
+		State:    inv.GiftStatus(a.serverNow()),
 		Deadline: formatGiftDeadline(inv.ExpiresAt),
 	}
 }
@@ -106,7 +106,7 @@ func (a *App) openGiftStart(ctx context.Context, chatID int64, payload string) b
 		return false
 	}
 	deadline := formatGiftDeadline(inv.ExpiresAt)
-	a.sendGiftScreen(ctx, chatID, inv.GiftStatus(time.Now().UTC()), code, deadline)
+	a.sendGiftScreen(ctx, chatID, inv.GiftStatus(a.serverNow()), code, deadline)
 	return true
 }
 
@@ -152,20 +152,47 @@ func (a *App) sendGiftScreen(ctx context.Context, chatID int64, state, code, dea
 	a.sendKB(ctx, chatID, text, rows)
 }
 
-// onGiftCallback отвечает на кнопки экрана подарка. Кнопка «Активировать» в
-// этом тикете лишь сообщает о следующем шаге и ничего не списывает.
+// onGiftCallback отвечает на кнопки экрана подарка. «Активировать» запускает
+// общую проверку допуска, ничего не списывая: выдачу делает подтверждение.
 func (a *App) onGiftCallback(ctx context.Context, chatID int64, cq *models.CallbackQuery) {
 	lang := a.lang(chatID)
-	_, val, _ := strings.Cut(cq.Data, ":")
-	action, _, _ := strings.Cut(val, ":")
+	rest := strings.TrimPrefix(cq.Data, cbGift+":")
+	action, arg, _ := strings.Cut(rest, ":")
+	code := strings.TrimSpace(arg)
 	switch action {
-	case "act":
-		text := i18n.T(lang, "gift.next")
-		a.msg.AnswerCallbackText(ctx, cq.ID, text)
-		a.send(ctx, chatID, text)
+	case "act", "retry":
+		a.msg.AnswerCallback(ctx, cq.ID)
+		if action == "retry" {
+			a.sendKB(ctx, chatID, i18n.T(lang, "gift.checking"), nil)
+		}
+		res := a.CheckGiftEligibility(ctx, chatID, code)
+		a.sendGiftEligibilityScreen(ctx, chatID, res, code)
 	case "browser":
 		a.msg.AnswerCallbackText(ctx, cq.ID, i18n.T(lang, "gift.browser_fail"))
 	default:
 		a.msg.AnswerCallback(ctx, cq.ID)
+	}
+}
+
+// sendGiftEligibilityScreen показывает решение проверки допуска по образцу
+// 04: для подходящего человека — условия и срок из образца 01.
+func (a *App) sendGiftEligibilityScreen(ctx context.Context, chatID int64, res GiftEligibilityResult, code string) {
+	lang := a.lang(chatID)
+	switch res.Status {
+	case GiftCheckEligible:
+		a.sendGiftScreen(ctx, chatID, model.GiftStatusAvailable, code, res.Deadline)
+	case GiftCheckTrial:
+		a.sendKB(ctx, chatID, i18n.T(lang, "gift.check_trial"), nil)
+	case GiftCheckSubscribed:
+		a.sendKB(ctx, chatID, i18n.T(lang, "gift.check_subscribed"), nil)
+	case GiftCheckBlocked:
+		a.sendKB(ctx, chatID, i18n.T(lang, "gift.check_blocked"), nil)
+	case GiftCheckRetry:
+		rows := [][]models.InlineKeyboardButton{{
+			btn(i18n.T(lang, "gift.btn_retry"), cbGift+":retry:"+code),
+		}}
+		a.sendKB(ctx, chatID, i18n.T(lang, "gift.check_failed"), rows)
+	default:
+		a.sendGiftScreen(ctx, chatID, res.Status, code, res.Deadline)
 	}
 }

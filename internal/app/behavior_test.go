@@ -767,6 +767,75 @@ func (s *fakeStore) DeleteInvite(_ context.Context, code string) error {
 	return nil
 }
 
+// GiftHistory — тот же обход связей и истории, что и в настоящем хранилище:
+// текущий идентификатор, связанные через web_users/prev_tg_id, блокировки,
+// триал, подписки и прежние подарки.
+func (s *fakeStore) GiftHistory(_ context.Context, tgID int64) (storage.GiftHistory, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var h storage.GiftHistory
+	if tgID == 0 {
+		return h, errors.New("gift history: пустой идентификатор аккаунта")
+	}
+	seen := map[int64]bool{tgID: true}
+	ids := []int64{tgID}
+	frontier := []int64{tgID}
+	for len(frontier) > 0 {
+		var next []int64
+		for _, id := range frontier {
+			for _, wu := range s.webUsers {
+				if wu == nil || (wu.TgID != id && (wu.PrevTgID == 0 || wu.PrevTgID != id)) {
+					continue
+				}
+				for _, cand := range []int64{wu.TgID, wu.PrevTgID} {
+					if cand == 0 || seen[cand] {
+						continue
+					}
+					seen[cand] = true
+					ids = append(ids, cand)
+					next = append(next, cand)
+				}
+			}
+		}
+		frontier = next
+	}
+	h.IDs = ids
+	for _, id := range ids {
+		if u := s.users[id]; u != nil {
+			if u.Blocked || u.WebDenied {
+				h.Blocked = true
+			}
+			if u.TrialUsedAt != "" {
+				h.TrialUsed = true
+			}
+			if u.SubExpireAt != "" || u.Snapshot != nil {
+				h.Subscribed = true
+			}
+		}
+		for _, p := range s.pays {
+			if p == nil || p.TelegramID != id {
+				continue
+			}
+			if p.Status != model.PaymentPaid && p.Status != model.PaymentRefunded {
+				continue
+			}
+			if p.Method == model.PayMethodTrial {
+				h.TrialUsed = true
+				continue
+			}
+			if p.Months > 0 {
+				h.Subscribed = true
+			}
+		}
+		for _, inv := range s.invites {
+			if inv != nil && inv.GiftRecipient == id {
+				h.GiftUsed = true
+			}
+		}
+	}
+	return h, nil
+}
+
 func (s *fakeStore) SetAutoPay(_ context.Context, ap *model.AutoPay) error {
 	if s.autopays == nil {
 		s.autopays = map[int64]*model.AutoPay{}

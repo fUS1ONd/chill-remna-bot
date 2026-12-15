@@ -11,6 +11,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"remnabot/internal/model"
+	"remnabot/internal/remnawave"
 )
 
 // Сценарная проверка тикета 01 по одобренному образцу mockups/01-entry.html:
@@ -117,7 +118,14 @@ func TestGiftOpen_MockupTelegramAndNoPrematureSpend(t *testing.T) {
 		t.Fatal("повторное открытие выдало Доступ")
 	}
 
-	// Кнопка «🎁 Активировать» на экране 01 пока лишь даёт нейтральный отклик.
+	// Кнопка «🎁 Активировать» запускает проверку допуска: подходящему
+	// новичку показываются условия и срок, ничего не списывая.
+	panelStub := newFakeGiftPanel()
+	panel := remnawave.New(model.PanelConfig{BaseURL: panelStub.serve(t).URL})
+	panel.SetEmailResolver(a.panelEmailFor)
+	a.mu.Lock()
+	a.panel = panel
+	a.mu.Unlock()
 	before := len(fm.texts)
 	if len(fm.cbData) == 0 {
 		t.Fatalf("у экрана подарка нет кнопок действий")
@@ -133,9 +141,16 @@ func TestGiftOpen_MockupTelegramAndNoPrematureSpend(t *testing.T) {
 		t.Fatalf("нет callback-кнопки подарка: %v", fm.allCallbackData())
 	}
 	a.handleCallback(ctx, cb(recipient, activateData))
-	answers := strings.Join(fm.cbTexts, "\n") + "\n" + strings.Join(fm.texts[before:], "\n")
-	if !strings.Contains(answers, "Дальше — проверка права на подарок и выдача VPN.") {
-		t.Fatalf("нет нейтрального отклика кнопки: %q", answers)
+	answers := strings.Join(fm.texts[before:], "\n")
+	for _, want := range []string{
+		"🎁 30 дней VPN в подарок",
+		"256 ГБ на два устройства. Без карты и автосписаний. Обход белых списков не входит.",
+		"Подарок доступен, если у вас ещё не было подписки или пробного периода. Он заменяет обычный пробный период.",
+		"Активировать до 14 января 2027, 18:00 МСК. 30 дней начнутся после активации.",
+	} {
+		if !strings.Contains(answers, want) {
+			t.Fatalf("проверка допуска: нет %q:\n%s", want, answers)
+		}
 	}
 	if inv, _ := fs.GetInvite(ctx, "giftcode"); inv == nil || inv.Used != 0 {
 		t.Fatalf("кнопка активации потратила подарок: %+v", inv)
