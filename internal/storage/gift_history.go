@@ -35,18 +35,29 @@ const maxGiftLinkedAccounts = 64
 // GiftHistory собирает историю текущего аккаунта и всех известных связанных
 // аккаунтов. Совпадения по IP или устройству здесь намеренно не ищутся.
 func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error) {
+	return b.giftHistoryQ(ctx, b.db, tgID)
+}
+
+// giftQueryer — общий знаменатель *sql.DB и *sql.Tx: историю и связи можно
+// читать как в обычном запросе, так и внутри транзакции резервирования.
+type giftQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (b *base) giftHistoryQ(ctx context.Context, q giftQueryer, tgID int64) (GiftHistory, error) {
 	var h GiftHistory
 	if tgID == 0 {
 		return h, errors.New("gift history: пустой идентификатор аккаунта")
 	}
-	ids, err := b.giftLinkedAccounts(ctx, tgID)
+	ids, err := b.giftLinkedAccountsQ(ctx, q, tgID)
 	if err != nil {
 		return h, err
 	}
 	h.IDs = ids
 	in, args := b.giftInList(1, ids)
 
-	urows, err := b.db.QueryContext(ctx,
+	urows, err := q.QueryContext(ctx,
 		"SELECT COALESCE(blocked, 0), COALESCE(web_denied, 0), trial_used_at, "+
 			"COALESCE(sub_expire_at, ''), COALESCE(notify_kind, ''), COALESCE(plan_snapshot, '') "+
 			"FROM users WHERE telegram_id IN ("+in+")",
@@ -85,7 +96,7 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 	}
 	_ = urows.Close()
 
-	prows, err := b.db.QueryContext(ctx,
+	prows, err := q.QueryContext(ctx,
 		"SELECT method, months, status FROM payments WHERE telegram_id IN ("+in+")",
 		args...)
 	if err != nil {
@@ -116,7 +127,7 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 	_ = prows.Close()
 
 	var gifts int
-	if err := b.db.QueryRowContext(ctx,
+	if err := q.QueryRowContext(ctx,
 		"SELECT COUNT(*) FROM gift_invites WHERE gift_recipient IN ("+in+")", args...).Scan(&gifts); err != nil {
 		return h, err
 	}
@@ -130,6 +141,10 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 // аккаунт кабинета с тем же tg_id, перенесённый prev_tg_id и обратная связь
 // «кто переехал с этого номера». Обход в ширину с защитой от повторов.
 func (b *base) giftLinkedAccounts(ctx context.Context, root int64) ([]int64, error) {
+	return b.giftLinkedAccountsQ(ctx, b.db, root)
+}
+
+func (b *base) giftLinkedAccountsQ(ctx context.Context, q giftQueryer, root int64) ([]int64, error) {
 	ids := []int64{root}
 	seen := map[int64]bool{root: true}
 	frontier := []int64{root}
@@ -145,7 +160,7 @@ func (b *base) giftLinkedAccounts(ctx context.Context, root int64) ([]int64, err
 			marks[n+i] = b.ph(1 + n + i)
 			args = append(args, id)
 		}
-		rows, err := b.db.QueryContext(ctx,
+		rows, err := q.QueryContext(ctx,
 			"SELECT tg_id, COALESCE(prev_tg_id, 0) FROM web_users WHERE tg_id IN ("+
 				strings.Join(marks[:n], ", ")+") OR prev_tg_id IN ("+
 				strings.Join(marks[n:], ", ")+")",

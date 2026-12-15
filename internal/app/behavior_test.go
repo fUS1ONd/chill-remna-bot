@@ -482,6 +482,10 @@ type fakeStore struct {
 	invites    map[string]*model.Invite
 	inviteUses []model.InviteUse
 	giftSeq    int
+	// giftAttempts/giftAttemptAccounts — попытки активации подарков и занятые
+	// ими аккаунты (текущий и связанные).
+	giftAttempts        map[string]*model.GiftAttempt
+	giftAttemptAccounts map[int64]string
 	// revokeGiftErr — чем ответит отзыв подарка: проверка экрана ошибки и
 	// редактирования секрета в журнале.
 	revokeGiftErr error
@@ -676,6 +680,10 @@ func (s *fakeStore) RevokeGift(_ context.Context, code string) (bool, error) {
 		inv.GiftState == model.GiftStateActivated || inv.GiftActivatedAt != "" || inv.GiftRecipient != 0 {
 		return false, nil
 	}
+	if att := s.giftAttempts[code]; att != nil &&
+		(att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
+		return false, nil
+	}
 	if inv.ExpiresAt != "" {
 		if exp, err := time.Parse(time.RFC3339, inv.ExpiresAt); err == nil && !exp.After(time.Now().UTC()) {
 			return false, nil
@@ -812,6 +820,10 @@ func (s *fakeStore) DeleteInvite(_ context.Context, code string) error {
 func (s *fakeStore) GiftHistory(_ context.Context, tgID int64) (storage.GiftHistory, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.giftHistoryLocked(tgID)
+}
+
+func (s *fakeStore) giftHistoryLocked(tgID int64) (storage.GiftHistory, error) {
 	var h storage.GiftHistory
 	if tgID == 0 {
 		return h, errors.New("gift history: пустой идентификатор аккаунта")

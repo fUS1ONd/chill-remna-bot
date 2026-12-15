@@ -134,6 +134,26 @@ const (
 	GiftStateRevoked   = "revoked"
 )
 
+// Состояния сохранённой попытки активации подарка (gift_attempts.state).
+const (
+	GiftAttemptReserved  = "reserved"
+	GiftAttemptUncertain = "uncertain"
+	GiftAttemptActivated = "activated"
+)
+
+// GiftAttempt — сохранённая попытка активации подарка. Она создаётся до
+// обращения к панели, чтобы параллельные выдачи по подарку и аккаунту
+// исключались, а неясный исход оставался для сверки.
+type GiftAttempt struct {
+	Code          string
+	TelegramID    int64
+	State         string
+	PlannedExpire string
+	ActivatedAt   string
+	StartedAt     string
+	UpdatedAt     string
+}
+
 // GiftStatus возвращает состояние подарка на момент now для безопасного
 // предпросмотра. Не-подарок всегда недействителен.
 func (i *Invite) GiftStatus(now time.Time) string {

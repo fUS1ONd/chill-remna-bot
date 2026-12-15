@@ -78,6 +78,22 @@ type Storage interface {
 	// возвращают false без ошибки.
 	GetGiftByNumber(ctx context.Context, number int) (*model.Invite, error)
 	RevokeGift(ctx context.Context, code string) (bool, error)
+	// ReserveGiftAttempt атомарно проверяет подарок и сохраняет попытку его
+	// активации до обращения к панели. Активная попытка по тому же подарку
+	// или любому известному идентификатору получателя (включая связанные
+	// аккаунты) исключает вторую выдачу.
+	ReserveGiftAttempt(ctx context.Context, code string, tgID int64, now time.Time, plannedExpire string) (GiftReserveResult, error)
+	// GiftAttempt читает сохранённую попытку по коду подарка.
+	GiftAttempt(ctx context.Context, code string) (*model.GiftAttempt, error)
+	// MarkGiftAttemptUncertain переводит зарезервированную попытку в ожидание
+	// сверки: подарок не освобождается до установления исхода.
+	MarkGiftAttemptUncertain(ctx context.Context, code string, tgID int64, at string) error
+	// ReleaseGiftAttempt снимает резервирование после доказанного отказа без
+	// выдачи: подарок снова доступен в пределах срока.
+	ReleaseGiftAttempt(ctx context.Context, code string, tgID int64) error
+	// CompleteGiftActivation атомарно фиксирует успешную выдачу: получатель,
+	// Доступ, активация подарка и замена обычного триала однократно.
+	CompleteGiftActivation(ctx context.Context, code string, tgID int64, activatedAt, expireAt string) (*model.Invite, error)
 
 	SetAutoPay(ctx context.Context, ap *model.AutoPay) error
 	UpdateAutoPaySnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error
@@ -3123,14 +3139,24 @@ func (b *base) RevokeGift(ctx context.Context, code string) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Сначала захватываем строку приглашения: резервирование активации тоже
+	// блокирует её, поэтому отзыв и выдача сериализуются, и активная попытка
+	// не может проскочить между проверкой и записью.
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE invites SET revoked = revoked WHERE code = "+b.ph(1), code); err != nil {
+		return false, err
+	}
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	res, err := tx.ExecContext(ctx,
 		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1)+
 			" AND grant_kind = 'gift' AND revoked = 0 AND used = 0"+
 			" AND NOT EXISTS (SELECT 1 FROM gift_invites g WHERE g.code = "+b.ph(2)+
 			" AND (g.gift_state = 'activated' OR g.gift_activated_at <> '' OR g.gift_recipient <> 0))"+
-			" AND (expires_at = '' OR expires_at > "+b.ph(3)+")",
-		code, code, nowStr())
+			" AND NOT EXISTS (SELECT 1 FROM gift_attempts ga WHERE ga.code = "+b.ph(3)+
+			" AND ga.state IN ('reserved', 'uncertain'))"+
+			" AND (expires_at = '' OR expires_at > "+b.ph(4)+")",
+		code, code, code, nowStr())
 	if err != nil {
 		return false, err
 	}

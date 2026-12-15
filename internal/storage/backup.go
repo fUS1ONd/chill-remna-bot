@@ -75,6 +75,8 @@ var backupTables = []string{
 	"invite_uses",
 	"gift_invites",
 	"gift_counters",
+	"gift_attempts",
+	"gift_attempt_accounts",
 	"receipts",
 	"media_cache",
 	"torrent_reports",
