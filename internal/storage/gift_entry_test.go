@@ -57,7 +57,7 @@ func TestGiftEntryStore(t *testing.T) {
 	})
 }
 
-// Миграция -006 добавляет колонку отметки подарка, сохраняя старых
+// Миграция -009 добавляет колонку отметки подарка, сохраняя старых
 // пользователей и их права в SQLite и PostgreSQL.
 func TestGiftEntryMigration(t *testing.T) {
 	check := func(t *testing.T, st Storage, id int64) {
@@ -84,7 +84,7 @@ func TestGiftEntryMigration(t *testing.T) {
 		if _, err := b.db.ExecContext(ctx, "ALTER TABLE users DROP COLUMN gift_entry"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := b.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = -6"); err != nil {
+		if _, err := b.db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE version = -9"); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.UpsertUser(ctx, id); err != nil {

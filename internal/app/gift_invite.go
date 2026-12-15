@@ -111,7 +111,7 @@ func (a *App) giftStartInvite(ctx context.Context, start string) (inv *model.Inv
 	if got == nil || !got.Gift() {
 		return nil, false
 	}
-	if got.GiftStatus(time.Now().UTC()) != model.GiftStatusAvailable {
+	if got.GiftStatus(a.serverNow()) != model.GiftStatusAvailable {
 		return nil, true
 	}
 	return got, true
@@ -179,7 +179,7 @@ func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) 
 	if inv == nil || !inv.Gift() {
 		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
 	}
-	status := inv.GiftStatus(time.Now().UTC())
+	status := inv.GiftStatus(a.serverNow())
 	dto := web.GiftActivateDTO{State: status, Deadline: formatGiftDeadline(inv.ExpiresAt)}
 	if status != model.GiftStatusAvailable {
 		return dto
