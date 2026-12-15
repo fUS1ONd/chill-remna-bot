@@ -33,10 +33,10 @@ func TestCabinetEmailRegisterLogin(t *testing.T) {
 	if _, err := a.CabinetEmailRegister(ctx, "user@example.com", "wrongpass9", ""); err == nil {
 		t.Fatal("re-register with wrong password must be rejected")
 	}
-	if lid, err := a.CabinetEmailLogin(ctx, "user@example.com", "secret12"); err != nil || lid != id {
+	if lid, err := a.CabinetEmailLogin(ctx, "user@example.com", "secret12", ""); err != nil || lid != id {
 		t.Fatalf("login: lid=%d err=%v", lid, err)
 	}
-	if _, err := a.CabinetEmailLogin(ctx, "user@example.com", "wrong"); err == nil {
+	if _, err := a.CabinetEmailLogin(ctx, "user@example.com", "wrong", ""); err == nil {
 		t.Fatal("wrong password must be rejected")
 	}
 	if _, err := a.CabinetEmailRegister(ctx, "a@b.io", "123", ""); err == nil {
@@ -60,11 +60,11 @@ func TestCabinetApprovalGate(t *testing.T) {
 	if wu == nil {
 		t.Fatal("account should still be created while pending approval")
 	}
-	if _, err := a.CabinetEmailLogin(ctx, "x@example.com", "password1"); err == nil {
+	if _, err := a.CabinetEmailLogin(ctx, "x@example.com", "password1", ""); err == nil {
 		t.Fatal("login must be gated until approved")
 	}
 	_ = fs.SetWebApproved(ctx, wu.TgID, true)
-	if lid, err := a.CabinetEmailLogin(ctx, "x@example.com", "password1"); err != nil || lid != wu.TgID {
+	if lid, err := a.CabinetEmailLogin(ctx, "x@example.com", "password1", ""); err != nil || lid != wu.TgID {
 		t.Fatalf("approved login should pass: %d %v", lid, err)
 	}
 	// email mode does not gate Telegram sign-ins
@@ -104,7 +104,7 @@ func TestCabinetDeniedGate(t *testing.T) {
 	}
 
 	// Повторный вход: юзер видит «отклонён», админу НОВАЯ заявка не приходит.
-	if _, err := a.CabinetEmailLogin(ctx, "denied@example.com", "password1"); err == nil || !strings.Contains(err.Error(), "отклонён") {
+	if _, err := a.CabinetEmailLogin(ctx, "denied@example.com", "password1", ""); err == nil || !strings.Contains(err.Error(), "отклонён") {
 		t.Fatalf("ожидалась ошибка «доступ отклонён администратором», получено: %v", err)
 	}
 	if n := strings.Count(fm.joined(), "Запрос доступа в веб-кабинет"); n != 1 {
@@ -113,7 +113,7 @@ func TestCabinetDeniedGate(t *testing.T) {
 
 	// Админ передумал: adm:wok на старом сообщении одобряет и снимает отказ.
 	a.handleCallback(ctx, cb(100, "adm:wok:"+itoa64(wu.TgID)))
-	if lid, err := a.CabinetEmailLogin(ctx, "denied@example.com", "password1"); err != nil || lid != wu.TgID {
+	if lid, err := a.CabinetEmailLogin(ctx, "denied@example.com", "password1", ""); err != nil || lid != wu.TgID {
 		t.Fatalf("после одобрения вход должен пройти: lid=%d err=%v", lid, err)
 	}
 }
@@ -192,7 +192,7 @@ func TestCabinetDeletedUserCannotSignIn(t *testing.T) {
 
 			a.handleCallback(ctx, cb(100, mode+itoa64(id)))
 
-			if _, err := a.CabinetEmailLogin(ctx, "gone@example.com", "password1"); err == nil {
+			if _, err := a.CabinetEmailLogin(ctx, "gone@example.com", "password1", ""); err == nil {
 				t.Fatal("после удаления вход по почте должен быть закрыт")
 			}
 			if e := a.SessionEpoch(ctx, id); e >= 0 {

@@ -142,7 +142,7 @@ type MiniProvider interface {
 	// CabinetEmailRegister заводит аккаунт по почте; start — параметр ссылки,
 	// по которой открыли кабинет (ref_ привязывает к пригласившему).
 	CabinetEmailRegister(ctx context.Context, email, password, start string) (int64, error)
-	CabinetEmailLogin(ctx context.Context, email, password string) (int64, error)
+	CabinetEmailLogin(ctx context.Context, email, password, start string) (int64, error)
 	CabinetGate(ctx context.Context, tgID int64, isEmail bool) error
 	// CabinetApproval — модерация кабинета без проверки режима доступа бота
 	// (её страж запросов уже сделал через MiniAccessDenied).

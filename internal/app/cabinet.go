@@ -158,6 +158,20 @@ func (a *App) cabinetAdmission(ctx context.Context, tgID int64, isEmail bool) er
 	return errCabinetPending
 }
 
+// admitCabinetEmail — допуск почтового аккаунта без ложной заявки админу.
+// Сначала бессэффектно проверяем модерацию, и только если аккаунт не идёт по
+// подарку, зовём CabinetGate (он шлёт уведомление о заявке).
+func (a *App) admitCabinetEmail(ctx context.Context, tgID int64) error {
+	err := a.cabinetAdmission(ctx, tgID, true)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errCabinetPending) && a.GiftEntryAllowed(ctx, tgID) {
+		return nil
+	}
+	return a.CabinetGate(ctx, tgID, true)
+}
+
 var errCabinetOff = errors.New("веб-кабинет выключен")
 
 // errCabinetAuth is the single, uniform error returned for every email
@@ -187,7 +201,7 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 	if a.store == nil {
 		return 0, errCabinetOff
 	}
-	giftInv := a.giftStartInvite(ctx, start)
+	giftInv, isGift := a.giftStartInvite(ctx, start)
 	if u, _ := a.store.GetWebUserByEmail(ctx, email); u != nil {
 		// Email already exists: instead of revealing that, treat the attempt as
 		// a login — a correct password signs them in, a wrong one returns the
@@ -206,18 +220,20 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 		// Ждущий одобрения аккаунт, пришедший по ссылке с Приглашением,
 		// получает Доступ, как /start inv_ в чате; у кого Доступ уже есть, код
 		// не тратится.
-		if giftInv == nil {
+		if !isGift {
 			if code, ok := inviteParam(start); ok {
 				a.redeemInvite(ctx, u.TgID, code, "", "")
 			}
 		}
-		if err := a.CabinetGate(ctx, u.TgID, true); err != nil {
-			if errors.Is(err, errCabinetPending) && a.GiftEntryAllowed(ctx, u.TgID) {
-				return u.TgID, nil
-			}
+		if err := a.admitCabinetEmail(ctx, u.TgID); err != nil {
 			return 0, err
 		}
 		return u.TgID, nil
+	}
+	if isGift && giftInv == nil {
+		// Подарок уже недоступен: ограниченный путь не открываем, аккаунт не
+		// заводим и в обычное приглашение по коду подарка не проваливаемся.
+		return 0, errGiftUnavailable
 	}
 	// Длина проверяется ПОСЛЕ ветки «такой адрес уже есть»: там это вход, а не
 	// заведение аккаунта, и упереться в требование к паролю на входе тот, у
@@ -239,7 +255,7 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 	// его оплаты (grantReferralBonus). Приглашение привязывает Автора само,
 	// тоже до строки пользователя. Недействительный код ничего не даёт:
 	// аккаунт остаётся в очереди на одобрение, как без кода.
-	if giftInv == nil {
+	if !isGift {
 		if code, ok := inviteParam(start); ok {
 			a.redeemInvite(ctx, tgID, code, "", "")
 		} else {
@@ -276,7 +292,9 @@ func (a *App) CabinetEmailRegister(ctx context.Context, email, password, start s
 }
 
 // CabinetEmailLogin verifies email+password and returns the account identity.
-func (a *App) CabinetEmailLogin(ctx context.Context, email, password string) (int64, error) {
+// start — параметр ссылки входа: валидный подарок открывает существующему
+// pending-аккаунту ограниченный путь до активации.
+func (a *App) CabinetEmailLogin(ctx context.Context, email, password, start string) (int64, error) {
 	if !a.CabinetEnabled() {
 		return 0, errCabinetOff
 	}
@@ -293,10 +311,12 @@ func (a *App) CabinetEmailLogin(ctx context.Context, email, password string) (in
 	if bcrypt.CompareHashAndPassword([]byte(u.PassHash), []byte(password)) != nil {
 		return 0, errCabinetAuth
 	}
-	if err := a.CabinetGate(ctx, u.TgID, true); err != nil {
-		if errors.Is(err, errCabinetPending) && a.GiftEntryAllowed(ctx, u.TgID) {
+	if giftInv, _ := a.giftStartInvite(ctx, start); giftInv != nil {
+		if a.allowGiftEntry(ctx, u.TgID) {
 			return u.TgID, nil
 		}
+	}
+	if err := a.admitCabinetEmail(ctx, u.TgID); err != nil {
 		return 0, err
 	}
 	return u.TgID, nil

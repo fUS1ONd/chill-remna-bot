@@ -385,6 +385,7 @@ var GIFT_UI={
   resendNew:'Отправить новое письмо',
   verified:'Почта подтверждена.',
   loggedText:'Вы вошли как {e}.',
+  loggedTelegram:'Вы вошли через Telegram.',
   termsReplace:'Подарок заменяет обычный пробный период.',
   activatePlain:'Активировать'
 };
@@ -1508,7 +1509,7 @@ function giftStateCard(title,body,action){
     '<h2 class="h2" style="margin-top:8px">'+esc(title)+'</h2>'+body+(action||'')+'</div>';
 }
 function giftMailLine(tpl,email){
-  return String(tpl||'').replace('{e}','<span class="mail">'+esc(email||'')+'</span>');
+  return String(tpl||'').replace('{e}',function(){return '<span class="mail">'+esc(email||'')+'</span>';});
 }
 function giftTermsHTML(deadline){
   return '<p class="giftp">'+esc(GIFT_UI.available1)+'</p>'+
@@ -1517,7 +1518,8 @@ function giftTermsHTML(deadline){
 }
 async function renderGiftScreen(dto,code){
   var state=(dto&&dto.state)||'invalid';
-  var deadline=(dto&&dto.deadline)||'';
+  var deadline=(dto&&dto.deadline)||STATE.giftDeadline||'';
+  if(dto&&dto.deadline)STATE.giftDeadline=dto.deadline;
   STACK=[];CUR={name:'gift'};setBack(false);
   var bal=document.getElementById('bal');if(bal){bal.style.display='none';bal.innerHTML='';}
   renderSide(false);
@@ -1529,8 +1531,9 @@ async function renderGiftScreen(dto,code){
   var h='<div class="narrow">';
   if(WEB&&state==='available'&&TOKEN&&acct){
     var email=acct.email||'';
+    var tgOnly=!!(acct.tg_linked&&!acct.email);
     var just=!!STATE.giftJustVerified;STATE.giftJustVerified=false;
-    if(!acct.email_verified){
+    if(!tgOnly&&!acct.email_verified){
       if(STATE.giftVerifyError){
         h+=giftStateCard(GIFT_UI.staleTitle,
           '<p class="giftp">'+giftMailLine(GIFT_UI.staleText,email)+'</p>'+
@@ -1546,8 +1549,10 @@ async function renderGiftScreen(dto,code){
           '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resend)+'</button>');
       }
     }else{
+      var intro=tgOnly?'<p class="giftp">'+esc(GIFT_UI.loggedTelegram)+'</p>':
+        (just?'<p class="giftp">'+esc(GIFT_UI.verified)+'</p>':'<p class="giftp">'+giftMailLine(GIFT_UI.loggedText,email)+'</p>');
       h+=giftStateCard(GIFT_UI.title.available,
-        (just?'<p class="giftp">'+esc(GIFT_UI.verified)+'</p>':'<p class="giftp">'+giftMailLine(GIFT_UI.loggedText,email)+'</p>')+
+        intro+
         giftTermsHTML(deadline)+
         '<button class="btn" style="margin-top:12px" onclick="giftActivate(this)">'+esc(GIFT_UI.activatePlain)+'</button>'+
         '<div id="giftFeedback" class="hint center"></div>','');
@@ -1642,8 +1647,9 @@ async function cabAuth(kind,el){
   if(!em||!pw){toast(T('fill_login'),'err');return;}
   busy(el,true);
   // Регистрация несёт параметр ссылки: по нему новичок привязывается к
-  // пригласившему (вход его не использует).
-  var body={email:em,password:pw};if(kind==='register'){var st=serverStart(load('cab_start'));if(st)body.start=st;}
+  // пригласившему, а существующий pending-аккаунт по подарку попадает в
+  // ограниченный путь.
+  var body={email:em,password:pw};var st=serverStart(load('cab_start'));if(st)body.start=st;
   try{var r=await post('/api/cabinet/auth/'+kind,body);if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);boot();return;}toast(T('login_fail'),'err');}
   catch(x){toast(x.message||T('login_fail'),'err');}
   busy(el,false);

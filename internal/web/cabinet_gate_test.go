@@ -116,7 +116,9 @@ func (f *fakeMini) CabinetEmailRegister(_ context.Context, _, _, start string) (
 	f.start = start
 	return -9, nil
 }
-func (f *fakeMini) CabinetEmailLogin(context.Context, string, string) (int64, error) { return -9, nil }
+func (f *fakeMini) CabinetEmailLogin(context.Context, string, string, string) (int64, error) {
+	return -9, nil
+}
 
 func gateServer(t *testing.T, f *fakeMini) http.Handler {
 	t.Helper()

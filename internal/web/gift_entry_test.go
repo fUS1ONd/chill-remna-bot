@@ -48,6 +48,13 @@ func TestGiftEntryPagesMatchApprovedMockup(t *testing.T) {
 		"giftJustVerified",
 		"giftVerifyError",
 		"giftMailSent",
+		// Уже вошедший Telegram-пользователь без почты не застревает на
+		// подтверждении почты; логин передаёт start и помнит срок подарка.
+		"acct.tg_linked&&!acct.email",
+		"loggedTelegram",
+		"var st=serverStart",
+		"STATE.giftDeadline",
+		"replace('{e}',function()",
 	}
 	for _, page := range []string{"index.html", "minimal.html"} {
 		raw, err := miniStaticFS.ReadFile("miniapp_static/" + page)

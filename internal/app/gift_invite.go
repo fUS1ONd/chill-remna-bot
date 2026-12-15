@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -86,23 +87,34 @@ func giftStartCode(start string) (string, bool) {
 	return "", false
 }
 
-// giftStartInvite — приглашение-подарок из start-параметра входа. nil — это не
-// подарок (или код не наш/слишком длинный), и вызывающий действует по-старому.
-func (a *App) giftStartInvite(ctx context.Context, start string) *model.Invite {
+// errGiftUnavailable — по ссылке подарок существует, но уже недоступен
+// (отозван, истёк или активирован). Ограниченный путь входа по нему не
+// открывается.
+var errGiftUnavailable = errors.New("подарок недоступен")
+
+// giftStartInvite разбирает start-параметр входа. gift=true — код принадлежит
+// существующему подарку (в любом состоянии): по нему нельзя проваливаться в
+// обычное приглашение или реферальную ссылку. inv непустой только для
+// доступного сейчас подарка: отозванный, истёкший и активированный ограниченный
+// путь не открывают.
+func (a *App) giftStartInvite(ctx context.Context, start string) (inv *model.Invite, gift bool) {
 	code, ok := giftStartCode(start)
 	if !ok || code == "" || len(code) > 64 || a.store == nil {
-		return nil
+		return nil, false
 	}
-	inv, err := a.store.GetInvite(ctx, code)
+	got, err := a.store.GetInvite(ctx, code)
 	if err != nil {
 		// Код ссылки не логируем: это секрет.
 		a.log.Warn("gift start: чтение приглашения", "err", err)
-		return nil
+		return nil, false
 	}
-	if inv == nil || !inv.Gift() {
-		return nil
+	if got == nil || !got.Gift() {
+		return nil, false
 	}
-	return inv
+	if got.GiftStatus(time.Now().UTC()) != model.GiftStatusAvailable {
+		return nil, true
+	}
+	return got, true
 }
 
 // setGiftEntry отмечает аккаунт, пришедший по ссылке подарка. Отметка нужна
@@ -172,10 +184,11 @@ func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) 
 	if status != model.GiftStatusAvailable {
 		return dto
 	}
-	// Для веб-активации почта обязана быть подтверждена. Одного входа или
-	// открытия ссылки недостаточно.
+	// Для почтового аккаунта веб-активация требует подтверждённой почты:
+	// одного входа или открытия ссылки недостаточно. Личность Telegram-аккаунта
+	// подтверждена Telegram, и почта ему для этого не нужна.
 	wu := a.webAccount(ctx, tgID)
-	if wu == nil || wu.VerifiedAt == "" {
+	if (wu != nil || tgID < 0) && (wu == nil || wu.VerifiedAt == "") {
 		return web.GiftActivateDTO{Error: "подтвердите почту"}
 	}
 	dto.Verified = true

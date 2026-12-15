@@ -296,7 +296,7 @@ func TestGiftWebEntry_NewAccountWithoutTelegram(t *testing.T) {
 	assertNoAccess(t, a, fs, id, "после попытки активации")
 
 	// Выход и вход заново, а также открытие другой ссылки ничего не меняют.
-	id2, err := a.CabinetEmailLogin(ctx, "new@example.com", "password1")
+	id2, err := a.CabinetEmailLogin(ctx, "new@example.com", "password1", "")
 	if err != nil || id2 != id {
 		t.Fatalf("вход заново: id=%d err=%v", id2, err)
 	}
@@ -356,7 +356,7 @@ func TestGiftWebEntry_ExistingAccountWithAccessKeepsRights(t *testing.T) {
 	if got := a.GiftPreview(ctx, code); got.State != model.GiftStatusAvailable {
 		t.Fatalf("подарок для существующего пользователя: %+v", got)
 	}
-	if _, err := a.CabinetEmailLogin(ctx, "old@example.com", "password1"); err != nil {
+	if _, err := a.CabinetEmailLogin(ctx, "old@example.com", "password1", ""); err != nil {
 		t.Fatalf("вход существующего пользователя: %v", err)
 	}
 	dto := a.CabinetGiftActivate(ctx, id, code)
@@ -452,6 +452,183 @@ func TestGiftWebEntry_GiftChangesDuringLoginShowActualState(t *testing.T) {
 		if strings.Contains(logs.String(), c.code) {
 			t.Fatalf("код подарка %q попал в лог:\n%s", c.code, logs.String())
 		}
+	}
+}
+
+// Существующий Telegram-пользователь кабинета (tgID > 0 без почты) не должен
+// требовать подтверждения почты: его личность подтверждена Telegram. Почтовый
+// аккаунт и привязанный к Telegram неподтверждённый адрес по-прежнему обязаны
+// подтвердить почту.
+func TestGiftWebEntry_TelegramAccountInCabinet(t *testing.T) {
+	a, _, fs, _, logs := giftWebScenarioApp(t)
+	ctx := context.Background()
+	const code = "zestgifttelegram"
+	createGift(t, fs, code, time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC), nil)
+
+	const tgID = int64(1000000777)
+	if err := fs.UpsertUser(ctx, tgID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetWhitelisted(ctx, tgID, true); err != nil {
+		t.Fatal(err)
+	}
+	acct := a.CabinetAccount(ctx, tgID)
+	if !acct.TgLinked || acct.Email != "" {
+		t.Fatalf("состояние Telegram-аккаунта: %+v", acct)
+	}
+	dto := a.CabinetGiftActivate(ctx, tgID, code)
+	if dto.Error != "" || !dto.Verified || !dto.Pending || dto.State != model.GiftStatusAvailable {
+		t.Fatalf("активация Telegram-пользователем кабинета: %+v", dto)
+	}
+	assertGiftUntouched(t, fs, code)
+
+	// Почтовый аккаунт с неподтверждённой почтой, даже привязанный к Telegram,
+	// активировать подарок не может.
+	const boundID = int64(1000000778)
+	if err := fs.CreateWebUser(ctx, &model.WebUser{TgID: boundID, Email: "bound@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.UpsertUser(ctx, boundID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetWhitelisted(ctx, boundID, true); err != nil {
+		t.Fatal(err)
+	}
+	dto = a.CabinetGiftActivate(ctx, boundID, code)
+	if dto.Error == "" || dto.Pending {
+		t.Fatalf("привязанный неподтверждённый адрес прошёл активацию: %+v", dto)
+	}
+	assertGiftUntouched(t, fs, code)
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Повторный вход GiftEntry-аккаунта не шлёт админу ложную заявку; вход
+// существующего pending-аккаунта по валидной ссылке подарка открывает ему
+// ограниченный путь.
+func TestGiftWebEntry_NoFalseAdminRequestAndLoginStart(t *testing.T) {
+	a, fm, fs, _, logs := giftWebScenarioApp(t)
+	ctx := context.Background()
+	const code = "zestgiftnoreq"
+	createGift(t, fs, code, time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC), nil)
+
+	id, err := a.CabinetEmailRegister(ctx, "repeat@example.com", "password1", "inv_"+code)
+	if err != nil {
+		t.Fatalf("регистрация по подарку: %v", err)
+	}
+	a.waitMail()
+	before := len(fm.texts)
+
+	if got, err := a.CabinetEmailLogin(ctx, "repeat@example.com", "password1", ""); err != nil || got != id {
+		t.Fatalf("повторный вход GiftEntry-аккаунта: id=%d err=%v", got, err)
+	}
+	if len(fm.texts) != before {
+		t.Fatalf("повторный вход послал админу заявку:\n%s", fm.joined())
+	}
+	if got, err := a.CabinetEmailRegister(ctx, "repeat@example.com", "password1", ""); err != nil || got != id {
+		t.Fatalf("повторная регистрация (вход) GiftEntry-аккаунта: id=%d err=%v", got, err)
+	}
+	if len(fm.texts) != before {
+		t.Fatalf("повторная регистрация послала админу заявку:\n%s", fm.joined())
+	}
+	assertGiftUntouched(t, fs, code)
+
+	// Существующий pending-аккаунт входит по валидной ссылке подарка.
+	const other = "zestgiftpending"
+	createGift(t, fs, other, time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC), nil)
+	if _, err := a.CabinetEmailRegister(ctx, "pending@example.com", "password1", ""); err == nil ||
+		!strings.Contains(err.Error(), "ожидает одобрения") {
+		t.Fatalf("обычная регистрация без подарка: %v", err)
+	}
+	a.waitMail()
+	before = len(fm.texts)
+	if _, err := a.CabinetEmailLogin(ctx, "pending@example.com", "password1", ""); err == nil ||
+		!strings.Contains(err.Error(), "ожидает одобрения") {
+		t.Fatalf("вход pending-аккаунта без подарка должен упереться в одобрение: %v", err)
+	}
+	pendingID, err := a.CabinetEmailLogin(ctx, "pending@example.com", "password1", "inv_"+other)
+	if err != nil {
+		t.Fatalf("вход pending-аккаунта по подарку: %v", err)
+	}
+	if !a.GiftEntryAllowed(ctx, pendingID) {
+		t.Fatal("вход по подарку не открыл ограниченный путь")
+	}
+	if len(fm.texts) != before {
+		t.Fatalf("вход по подарку послал админу заявку:\n%s", fm.joined())
+	}
+	assertGiftUntouched(t, fs, other)
+	if strings.Contains(logs.String(), code) || strings.Contains(logs.String(), other) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Прямой POST регистрации с недоступным подарком (истёкшим, отозванным или
+// активированным) в закрытом режиме не открывает ограниченный путь, не шлёт
+// письмо, не выдаёт JWT и не проваливается в обычное приглашение.
+func TestGiftWebEntry_InactiveGiftRegisterOverHTTP(t *testing.T) {
+	a, fm, fs, mail, logs := giftWebScenarioApp(t)
+	ctx := context.Background()
+	base := startGiftWebServer(t, a, a.log)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	cases := []struct {
+		code, email string
+		mutate      func(code string)
+	}{
+		{
+			code: "zestgiftexpiredhttp", email: "expired-http@example.com",
+			mutate: func(code string) {
+				fs.mu.Lock()
+				fs.invites[code].ExpiresAt = past
+				fs.mu.Unlock()
+			},
+		},
+		{
+			code: "zestgiftrevokedhttp", email: "revoked-http@example.com",
+			mutate: func(code string) { _ = fs.RevokeInvite(ctx, code) },
+		},
+		{
+			code: "zestgiftclaimedhttp", email: "claimed-http@example.com",
+			mutate: func(code string) {
+				fs.mu.Lock()
+				fs.invites[code].GiftState = model.GiftStateActivated
+				fs.invites[code].GiftRecipient = 1000000998
+				fs.invites[code].GiftActivatedAt = time.Now().UTC().Format(time.RFC3339)
+				fs.mu.Unlock()
+			},
+		},
+	}
+	for _, c := range cases {
+		createGift(t, fs, c.code, deadline, nil)
+		c.mutate(c.code)
+		before, _ := fs.GetInvite(ctx, c.code)
+		adminBefore := len(fm.texts)
+		status, resp := giftHTTPJSON(t, http.MethodPost, base+"/api/cabinet/auth/register", "",
+			fmt.Sprintf(`{"email":%q,"password":"password1","start":"inv_%s"}`, c.email, c.code), http.StatusUnauthorized)
+		if status != http.StatusUnauthorized || resp["token"] != nil {
+			t.Fatalf("%s: прямой POST регистрации выдал пропуск: код %d ответ %v", c.code, status, resp)
+		}
+		after, _ := fs.GetInvite(ctx, c.code)
+		if before == nil || after == nil || *before != *after {
+			t.Fatalf("%s: недоступный подарок изменился: было %+v, стало %+v", c.code, before, after)
+		}
+		if _, n, _ := fs.InviteUses(ctx, c.code, 0, 0); n != 0 {
+			t.Fatalf("%s: записан приход по подарку: %d", c.code, n)
+		}
+		if len(fm.texts) != adminBefore {
+			t.Fatalf("%s: отправлена заявка админу:\n%s", c.code, fm.joined())
+		}
+		if wu, _ := fs.GetWebUserByEmail(ctx, c.email); wu != nil {
+			t.Fatalf("%s: недоступный подарок завёл аккаунт: %+v", c.code, wu)
+		}
+		if strings.Contains(logs.String(), c.code) {
+			t.Fatalf("%s: код подарка попал в лог:\n%s", c.code, logs.String())
+		}
+	}
+	a.waitMail()
+	if len(mail.Messages()) != 0 {
+		t.Fatalf("по недоступным подаркам ушли письма: %d", len(mail.Messages()))
 	}
 }
 
