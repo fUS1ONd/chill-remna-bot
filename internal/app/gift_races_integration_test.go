@@ -41,11 +41,14 @@ type giftRaceWriteGate struct {
 	once    sync.Once
 }
 
-func newGiftRaceWriteGate() *giftRaceWriteGate {
-	return &giftRaceWriteGate{
+func newGiftRaceWriteGate(t *testing.T) *giftRaceWriteGate {
+	t.Helper()
+	g := &giftRaceWriteGate{
 		reached: make(chan struct{}, 1),
 		release: make(chan struct{}),
 	}
+	t.Cleanup(g.open)
+	return g
 }
 
 func (g *giftRaceWriteGate) beforeWrite() {
@@ -168,7 +171,7 @@ func TestGiftRaces_RealStoreSameGiftTwoChannels(t *testing.T) {
 		for _, firstChannel := range []string{"telegram", "web"} {
 			t.Run("первым "+firstChannel, func(t *testing.T) {
 				panel := newGiftActivationPanel()
-				gate := newGiftRaceWriteGate()
+				gate := newGiftRaceWriteGate(t)
 				panel.setBeforeWrite(gate.beforeWrite)
 				appA, _, logsA := giftRecoveryStoreApp(t, st, panel, now)
 				appB, _, logsB := giftRecoveryStoreApp(t, st, panel, now)
@@ -292,7 +295,7 @@ func TestGiftRaces_RealStoreTwoGiftsOneLinkedAccount(t *testing.T) {
 		wantExpire := now.Add(acGiftExpiry).Format(time.RFC3339)
 
 		panel := newGiftActivationPanel()
-		gate := newGiftRaceWriteGate()
+		gate := newGiftRaceWriteGate(t)
 		panel.setBeforeWrite(gate.beforeWrite)
 		appA, _, logsA := giftRecoveryStoreApp(t, st, panel, now)
 		appB, _, logsB := giftRecoveryStoreApp(t, st, panel, now)
@@ -313,7 +316,7 @@ func TestGiftRaces_RealStoreTwoGiftsOneLinkedAccount(t *testing.T) {
 
 		secondDone := make(chan giftRaceOpResult, 1)
 		go func() {
-			secondDone <- giftRaceGiftOp(appB, "telegram", webID, codeWeb)
+			secondDone <- giftRaceGiftOp(appB, "web", webID, codeWeb)
 		}()
 		second := giftRaceAwait(t, secondDone, 10*time.Second, gate)
 		if second.Outcome != GiftOutcomeChecking {
@@ -397,7 +400,7 @@ func TestGiftRaces_RealStoreRevokeVsActivation(t *testing.T) {
 
 		t.Run("отзыв во время активации", func(t *testing.T) {
 			panel := newGiftActivationPanel()
-			gate := newGiftRaceWriteGate()
+			gate := newGiftRaceWriteGate(t)
 			panel.setBeforeWrite(gate.beforeWrite)
 			appA, _, logsA := giftRecoveryStoreApp(t, st, panel, now)
 			appB, _, logsB := giftRecoveryStoreApp(t, st, panel, now)
@@ -537,7 +540,7 @@ func TestGiftRaces_RealStoreGiftVsTrial(t *testing.T) {
 				}
 				t.Run(tc.name+"/"+order, func(t *testing.T) {
 					panel := newGiftActivationPanel()
-					gate := newGiftRaceWriteGate()
+					gate := newGiftRaceWriteGate(t)
 					panel.setBeforeWrite(gate.beforeWrite)
 					appA, _, logsA := giftRecoveryStoreApp(t, st, panel, now)
 					appB, _, logsB := giftRecoveryStoreApp(t, st, panel, now)
@@ -697,7 +700,7 @@ func TestGiftRaces_RealStoreTrialPoints(t *testing.T) {
 		for _, firstPoint := range []string{"telegram", "miniapp"} {
 			t.Run("первым "+firstPoint, func(t *testing.T) {
 				panel := newGiftActivationPanel()
-				gate := newGiftRaceWriteGate()
+				gate := newGiftRaceWriteGate(t)
 				panel.setBeforeWrite(gate.beforeWrite)
 				appA, _, _ := giftRecoveryStoreApp(t, st, panel, now)
 				appB, _, _ := giftRecoveryStoreApp(t, st, panel, now)

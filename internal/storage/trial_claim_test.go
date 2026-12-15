@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"remnabot/internal/model"
 )
@@ -220,18 +221,28 @@ func TestTrialClaimConcurrentWithTrialAndGift(t *testing.T) {
 			}
 		}
 
-		// Зависший держатель триала старше TTL снимается, а свежий — нет.
+		// Зависший держатель триала старше TTL не запирает TrialBlocked и снимается,
+		// а свежий и подарочный — блокируют.
 		const staleID = int64(973001)
 		b := baseOf(t, st)
+		realNow := time.Now().UTC()
 		if _, err := b.db.ExecContext(ctx,
 			"INSERT INTO gift_attempt_accounts (account_id, code) VALUES ("+b.ph(1)+", "+b.ph(2)+")",
-			staleID, trialClaimCode(staleID, now.Add(-2*trialClaimTTL))); err != nil {
+			staleID, trialClaimCode(staleID, realNow.Add(-2*trialClaimTTL))); err != nil {
 			t.Fatal(err)
 		}
-		if res, err := st.ReserveTrial(ctx, staleID, now); err != nil || res.Status != TrialReserveOK {
+		if blocked, err := st.TrialBlocked(ctx, staleID); err != nil || blocked {
+			t.Fatalf("протухший держатель не должен запирать TrialBlocked: blocked=%v err=%v", blocked, err)
+		}
+		if res, err := st.ReserveTrial(ctx, staleID, realNow); err != nil || res.Status != TrialReserveOK {
 			t.Fatalf("зависший держатель не снят: %+v err=%v", res, err)
-		} else if err := st.ReleaseTrial(ctx, res.Claim); err != nil {
-			t.Fatal(err)
+		} else {
+			if blocked, err := st.TrialBlocked(ctx, staleID); err != nil || !blocked {
+				t.Fatalf("свежий держатель должен блокировать TrialBlocked: blocked=%v err=%v", blocked, err)
+			}
+			if err := st.ReleaseTrial(ctx, res.Claim); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }

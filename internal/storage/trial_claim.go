@@ -93,6 +93,22 @@ func (b *base) trialBlockedQ(ctx context.Context, q giftQueryer, tgID int64) (bo
 	return gifts > 0, nil
 }
 
+func isStaleTrialClaim(code string, now time.Time) bool {
+	if !strings.HasPrefix(code, trialClaimPrefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(code, trialClaimPrefix)
+	idx := strings.LastIndexByte(rest, ':')
+	if idx < 0 {
+		return false
+	}
+	ts, err := strconv.ParseInt(rest[idx+1:], 10, 64)
+	if err != nil {
+		return false
+	}
+	return now.Sub(time.Unix(0, ts)) > trialClaimTTL
+}
+
 // TrialBlocked — публичная проверка для экранов доступности триала: история
 // текущего и связанных аккаунтов плюс занятость любым незавершённым держателем.
 func (b *base) TrialBlocked(ctx context.Context, tgID int64) (bool, error) {
@@ -108,13 +124,24 @@ func (b *base) TrialBlocked(ctx context.Context, tgID int64) (bool, error) {
 		return false, err
 	}
 	in, args := b.giftInList(1, ids)
-	var held int
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-	if err := b.db.QueryRowContext(ctx,
-		"SELECT COUNT(*) FROM gift_attempt_accounts WHERE account_id IN ("+in+")", args...).Scan(&held); err != nil {
+	rows, err := b.db.QueryContext(ctx,
+		"SELECT code FROM gift_attempt_accounts WHERE account_id IN ("+in+")", args...)
+	if err != nil {
 		return false, err
 	}
-	return held > 0, nil
+	defer func() { _ = rows.Close() }()
+	now := time.Now().UTC()
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return false, err
+		}
+		if !isStaleTrialClaim(code, now) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // cleanupStaleTrialClaims удаляет держателей триала, переживших TTL. Активные
@@ -122,7 +149,7 @@ func (b *base) TrialBlocked(ctx context.Context, tgID int64) (bool, error) {
 func (b *base) cleanupStaleTrialClaims(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), шаблон передаётся биндовым параметром
 	rows, err := tx.QueryContext(ctx,
-		"SELECT account_id, code FROM gift_attempt_accounts WHERE code LIKE "+b.ph(1), trialClaimPrefix+"%")
+		"SELECT account_id, code FROM gift_attempt_accounts WHERE code LIKE "+b.ph(1)+" ORDER BY account_id", trialClaimPrefix+"%")
 	if err != nil {
 		return err
 	}
@@ -138,16 +165,7 @@ func (b *base) cleanupStaleTrialClaims(ctx context.Context, tx *sql.Tx, now time
 			_ = rows.Close()
 			return err
 		}
-		rest := strings.TrimPrefix(code, trialClaimPrefix)
-		idx := strings.LastIndexByte(rest, ':')
-		if idx < 0 {
-			continue
-		}
-		ts, err := strconv.ParseInt(rest[idx+1:], 10, 64)
-		if err != nil {
-			continue
-		}
-		if now.Sub(time.Unix(0, ts)) <= trialClaimTTL {
+		if !isStaleTrialClaim(code, now) {
 			continue
 		}
 		old = append(old, stale{accountID: id, code: code})
@@ -196,14 +214,6 @@ func (b *base) ReserveTrial(ctx context.Context, tgID int64, now time.Time) (Tri
 			sortedIDs[j], sortedIDs[j-1] = sortedIDs[j-1], sortedIDs[j]
 		}
 	}
-	blocked, err := b.trialBlockedQ(ctx, tx, tgID)
-	if err != nil {
-		return res, err
-	}
-	if blocked {
-		res.Status = TrialReserveUnavailable
-		return res, nil
-	}
 	code := trialClaimCode(tgID, now)
 	for _, id := range sortedIDs {
 		if id == 0 {
@@ -219,6 +229,17 @@ func (b *base) ReserveTrial(ctx context.Context, tgID int64, now time.Time) (Tri
 			}
 			return res, err
 		}
+	}
+	// Историю проверяем после захвата держателей: в PostgreSQL READ COMMITTED
+	// вставка дождётся коммита параллельного CompleteTrial/CompleteGiftActivation,
+	// и последующее чтение гарантированно увидит обновлённую историю.
+	blocked, err := b.trialBlockedQ(ctx, tx, tgID)
+	if err != nil {
+		return res, err
+	}
+	if blocked {
+		res.Status = TrialReserveUnavailable
+		return res, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return res, err
