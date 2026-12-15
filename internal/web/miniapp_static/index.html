@@ -1329,6 +1329,35 @@ async function openInvites(d){
     try{d=await api('/api/miniapp/invites');}
     catch(e){if(e.denied){renderDenied(e.message);return;}view('<div class="card err">Не удалось загрузить: '+esc(e.message)+'</div>',boot);return;}
   }
+  // Ограничение акции подарка: создание новых приглашений закрыто до первой
+  // покупки подписки, но старые приглашения остаются в списке и отзываются.
+  if(d.not_created){
+    var lt=d.lock_message||d.error||'Чтобы приглашать друзей, купите подписку. Можно оплатить с баланса.';
+    var nh='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status">'+IC.gift+' Приглашения</span></div>'+
+      '<div class="title">Приглашение не создано</div>'+
+      '<div class="hint" style="margin-top:8px">'+esc(lt)+'</div></div>'+
+      '<button class="btn" style="margin-top:12px" onclick="openInvites()">'+IC.users+'Мои приглашения</button>'+
+      '<button class="btn sec" style="margin-top:10px" onclick="openPlans()">'+IC.tag+'Выбрать тариф</button>'+
+      '<button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
+    view(nh,boot);return;
+  }
+  if(d.allowed&&d.locked){
+    var lockText=d.lock_message||'Чтобы приглашать друзей, купите подписку. Можно оплатить с баланса.';
+    STATE.invites=d.invites||[];
+    var left='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status">'+IC.gift+' Приглашения</span></div>'+
+      '<div class="title">'+(STATE.invites.length?'Приглашения':'Приглашений пока нет')+'</div>'+
+      '<div class="hint" style="margin-top:8px">'+esc(lockText)+'</div></div>';
+    STATE.invites.forEach(function(x,i){
+      left+='<div class="card" style="margin-top:10px"><div class="mono">'+esc(x.link||x.cabinet_link||x.code)+'</div>'+
+        '<div class="hint" style="margin-top:8px">Действует до '+esc(x.expire_at)+'</div>';
+      if(!WEB&&x.share_url)left+='<button class="btn" style="margin-top:10px" onclick="openSmart(STATE.invites['+i+'].share_url)">'+IC.users+'Поделиться</button>';
+      else left+='<button class="btn" style="margin-top:10px" onclick="copy(STATE.invites['+i+'].share_text)">'+IC.copy+'Скопировать</button>';
+      left+='<button class="btn sec" style="margin-top:8px" onclick="inviteRevoke(STATE.invites['+i+'].code,this)">🚫 Отозвать</button></div>';
+    });
+    left+='<button class="btn" style="margin-top:12px" onclick="openPlans()">'+IC.tag+'Выбрать тариф</button>'+
+      '<button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
+    view(left,boot);return;
+  }
   var h='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status">'+IC.gift+' Пригласить друга</span></div>'+
     '<div class="hint" style="margin-top:8px">Бот закрытый: друг войдёт только по вашему приглашению.</div></div>';
   if(!d.allowed){

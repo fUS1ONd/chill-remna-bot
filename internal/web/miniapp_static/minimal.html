@@ -421,6 +421,7 @@ var L={ru:{
  ref:'Пригласить друга',ref_you:'Вам',ref_friend:'Другу',ref_pct:'С каждой его оплаты',ref_first:'за первую оплату друга',ref_reg:'за регистрацию друга',
  uinv_lead:'Бот закрытый: друг войдёт только по вашему приглашению.',uinv_list:'Приглашения',uinv_rules:'Приглашение одноразовое и действует %s дн. Активных: %s из %s.',
  uinv_until:'Действует до %s',uinv_new:'Создать приглашение',uinv_revoke:'Отозвать',uinv_off:'Приглашать друзей сейчас нельзя.',
+ uinv_lock:'Чтобы приглашать друзей, купите подписку. Можно оплатить с баланса.',uinv_empty:'Приглашений пока нет',uinv_not_created:'Приглашение не создано',uinv_plans:'Выбрать тариф',uinv_mine:'Мои приглашения',
  denied_title:'Бот закрытый',denied_text:'Войти можно только по приглашению от друга.',denied_other:'Войти другим аккаунтом',
  ref_count:'Приглашено',ref_earned:'Заработано',share:'Поделиться',ref_share_text:'Подключайся по моей ссылке — будет бонус 🎁',days_short:'дн.',
  devices_title:'Устройства',devices_reset:'Сбросить устройства',devices_ask:'Сбросить все устройства?\n\nОни отключатся, а ключи доступа обновятся. Чтобы снова подключиться, обновите подписку на каждом нужном устройстве.',
@@ -479,6 +480,7 @@ var L={ru:{
  ref:'Invite a friend',ref_you:'You get',ref_friend:'Your friend gets',ref_pct:'From each of their payments',ref_first:'for the friend’s first payment',ref_reg:'for the friend’s sign-up',
  uinv_lead:'This bot is invite-only: a friend can join only with your invite.',uinv_list:'Invites',uinv_rules:'An invite works once and is valid for %s days. Active: %s of %s.',
  uinv_until:'Valid until %s',uinv_new:'Create an invite',uinv_revoke:'Revoke',uinv_off:'Inviting friends is not available right now.',
+ uinv_lock:'To invite friends, buy a subscription. You can pay from your balance.',uinv_empty:'No invites yet',uinv_not_created:'Invite not created',uinv_plans:'Choose a plan',uinv_mine:'My invites',
  denied_title:'Invite-only bot',denied_text:'You can only join with an invite from a friend.',denied_other:'Sign in with another account',
  ref_count:'Invited',ref_earned:'Earned',share:'Share',ref_share_text:'Join with my link — you get a bonus 🎁',days_short:'d',
  devices_title:'Devices',devices_reset:'Reset devices',devices_ask:'Reset all devices?\n\nThey will be disconnected and access keys will change. To reconnect, update the subscription on each device you need.',
@@ -1223,8 +1225,32 @@ SCREENS.uinv=async function(a){
   if(!a.d){view(backBtn()+'<div class="sk" style="height:260px"></div>');
     try{a.d=await api('/api/miniapp/invites');}catch(e){if(e.denied){renderDenied(e.message);return;}a.d={error:e.message||T('loading_fail')};}
     if(!CUR||CUR.arg!==a)return;}
-  var d=a.d,h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>';
-  if(!d.allowed){view(h+'<div class="card empty">'+esc(d.error||T('uinv_off'))+'</div>');return;}
+  var d=a.d,lt=d.lock_message||T('uinv_lock'),invs=d.invites||[];
+  if(!d.allowed){
+    view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>'+
+      '<div class="card empty">'+esc(d.error||T('uinv_off'))+'</div>');
+    return;
+  }
+  if(d.not_created){
+    view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('uinv_not_created'))+'</div><div class="hint">'+esc(lt)+'</div>'+
+      '<div class="stack" style="margin-top:14px"><button class="btn" onclick="navTo(\'uinv\')">'+IC.users+esc(T('uinv_mine'))+'</button>'+
+      '<button class="btn sec" onclick="openPlans()">'+IC.tag+esc(T('uinv_plans'))+'</button></div>');
+    return;
+  }
+  if(d.locked){
+    var lh=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(invs.length?T('uinv_list'):T('uinv_empty'))+'</div><div class="hint">'+esc(lt)+'</div>';
+    invs.forEach(function(x,i){
+      var ref='CUR.arg.d.invites['+i+']';
+      lh+='<div class="card"><div class="link" style="margin-top:0" onclick="copy('+ref+'.share_text)"><code>'+esc(x.link||x.cabinet_link||x.code)+'</code>'+IC.copy+'</div>'+
+        '<div class="hint">'+esc(T('uinv_until',x.expire_at))+'</div><div class="row2" style="margin-top:12px">';
+      if(!WEB&&x.share_url)lh+='<button class="btn" onclick="openSmart('+ref+'.share_url)">'+IC.send+esc(T('share'))+'</button>';
+      else lh+='<button class="btn" onclick="copy('+ref+'.share_text)">'+IC.copy+esc(T('copy'))+'</button>';
+      lh+='<button class="btn sec" onclick="uinvAct(\'revoke\','+ref+'.code,this)">'+esc(T('uinv_revoke'))+'</button></div></div>';
+    });
+    lh+='<button class="btn" style="margin-top:12px" onclick="openPlans()">'+IC.tag+esc(T('uinv_plans'))+'</button>';
+    view(lh);return;
+  }
+  var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>';
   var b=d.bonus,val=function(kind,v){return kind==='days'?(v+' '+T('days_short')):(v+' ₽');};
   if(b){
     h+='<div class="list"><div class="kv"><span class="k">'+esc(T('ref_you'))+'</span><span class="v">'+esc(val(b.bonus_kind,b.bonus_value))+' <span class="muted small" style="font-weight:500">'+esc(b.on_first_pay?T('ref_first'):T('ref_reg'))+'</span></span></div>';
