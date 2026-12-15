@@ -90,4 +90,19 @@ func TestGiftPreviewEndpoint(t *testing.T) {
 	if w.Code != http.StatusOK || f.giftCode != "" {
 		t.Fatalf("пустой код: код %d, передан %q", w.Code, f.giftCode)
 	}
+
+	// Слишком длинный ?inv= (>64 байт) даёт invalid, а не no_code.
+	f.giftCode = "sentinel"
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, gateReq(http.MethodGet, "/api/cabinet/gift?inv="+strings.Repeat("a", 65), "", "", "203.0.113.92"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("длинный код: HTTP %d", w.Code)
+	}
+	var over GiftPreviewDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &over); err != nil {
+		t.Fatal(err)
+	}
+	if over.State != "invalid" || f.giftCode != "sentinel" {
+		t.Fatalf("длинный код: state=%q, giftCode=%q", over.State, f.giftCode)
+	}
 }

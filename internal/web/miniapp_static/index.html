@@ -1890,7 +1890,7 @@ async function renderGiftScreen(dto,code){
 }
 function giftWebNext(el){
   var f=document.getElementById('giftFeedback');
-  if(f)f.textContent=GIFT_UI.feedbackWeb;
+  if(f)f.textContent=TOKEN?GIFT_UI.feedbackTelegram:GIFT_UI.feedbackWeb;
 }
 
 /* ---- вход по ссылке ---- */
@@ -1957,6 +1957,8 @@ async function boot(){
         await renderGiftScreen({state:'checking'},giftCode);
         var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
         if(!(gdto&&gdto.invite)){
+          var st=(gdto&&gdto.state)||'invalid';
+          if(st!=='available'||TOKEN)lsSet('cab_start',null);
           STATE.giftCode=giftCode;
           await renderGiftScreen(gdto||{state:'invalid'},giftCode);
           return;

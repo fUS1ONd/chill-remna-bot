@@ -24,11 +24,12 @@ func (s *Server) handleCabinetGift(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := strings.TrimSpace(r.URL.Query().Get("inv"))
+	w.Header().Set("Cache-Control", "no-store")
 	if len(code) > 64 {
-		code = ""
+		writeJSON(w, http.StatusOK, GiftPreviewDTO{State: "invalid"})
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, s.mini.GiftPreview(ctx, code))
 }
