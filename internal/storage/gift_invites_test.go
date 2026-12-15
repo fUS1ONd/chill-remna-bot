@@ -181,7 +181,8 @@ func TestGiftInvitesMigrationPreservesOldInvites(t *testing.T) {
 		b := baseOf(t, st)
 		for _, q := range []string{
 			"DROP TABLE gift_invites",
-			"DELETE FROM schema_migrations WHERE version = -5",
+			"DROP TABLE IF EXISTS gift_counters",
+			"DELETE FROM schema_migrations WHERE version IN (-5, -6, -7, -8)",
 		} {
 			if _, err := b.db.ExecContext(ctx, q); err != nil {
 				t.Fatal(err)

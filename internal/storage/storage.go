@@ -65,6 +65,11 @@ type Storage interface {
 	// UserInviteStats — счётчики Приглашений пользователей для владельца.
 	UserInviteStats(ctx context.Context) (model.UserInviteStats, error)
 	DeleteInvite(ctx context.Context, code string) error
+	// CreateGiftBatch атомарно выдаёт count последовательных номеров и
+	// сохраняет всю партию подарков; ListGiftBatch читает её по номеру
+	// партии для повтора отправки TXT без выпуска новых подарков.
+	CreateGiftBatch(ctx context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error)
+	ListGiftBatch(ctx context.Context, batchID string) ([]model.Invite, error)
 
 	SetAutoPay(ctx context.Context, ap *model.AutoPay) error
 	UpdateAutoPaySnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error
@@ -2997,6 +3002,81 @@ func (b *base) CreateInvite(ctx context.Context, inv *model.Invite) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// CreateGiftBatch сохраняет партию подарков целиком одной транзакцией:
+// номера выдаются из gift_counters последовательно и без сброса между
+// партиями, коды уникальны по первичному ключу invites. Ошибка любого шага
+// откатывает и номера, и все строки партии.
+func (b *base) CreateGiftBatch(ctx context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error) {
+	if count <= 0 || len(codes) != count {
+		return nil, errors.New("storage: неверный размер партии подарков")
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO gift_counters (id, last_number) VALUES (1, 0) ON CONFLICT (id) DO NOTHING"); err != nil {
+		return nil, err
+	}
+	// Счётчик не может отставать от уже существующих номеров (например,
+	// после переноса базы или ручной вставки в тестах).
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE gift_counters SET last_number = (SELECT COALESCE(MAX(gift_number), 0) FROM gift_invites) "+
+			"WHERE id = 1 AND last_number < (SELECT COALESCE(MAX(gift_number), 0) FROM gift_invites)"); err != nil {
+		return nil, err
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE gift_counters SET last_number = last_number + "+b.ph(1)+" WHERE id = 1", count); err != nil {
+		return nil, err
+	}
+	var last int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT last_number FROM gift_counters WHERE id = 1").Scan(&last); err != nil {
+		return nil, err
+	}
+	first := int(last) - count + 1
+	out := make([]model.Invite, 0, count)
+	for i, code := range codes {
+		inv := model.Invite{
+			Code:       code,
+			MaxUses:    1,
+			ExpiresAt:  expiresAt,
+			CreatedAt:  createdAt,
+			Grant:      model.InviteGrantGift,
+			GiftBatch:  batchID,
+			GiftNumber: first + i,
+			GiftState:  model.GiftStateAvailable,
+		}
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO invites (code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind) "+
+				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
+			inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant); err != nil {
+			return nil, err
+		}
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO gift_invites (code, gift_batch, gift_number, gift_state, gift_recipient, gift_activated_at) "+
+				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+")",
+			inv.Code, inv.GiftBatch, inv.GiftNumber, inv.GiftState, inv.GiftRecipient, inv.GiftActivatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListGiftBatch — подарки одной партии по возрастанию номера.
+func (b *base) ListGiftBatch(ctx context.Context, batchID string) ([]model.Invite, error) {
+	return b.queryInvites(ctx,
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.grant_kind = 'gift' AND g.gift_batch = "+b.ph(1)+" ORDER BY g.gift_number ASC, i.code ASC", batchID)
 }
 
 // inviteCols — колонки приглашения в порядке scanInvite.
