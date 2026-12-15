@@ -444,3 +444,54 @@ func TestGiftAttemptMigration(t *testing.T) {
 		check(t, st)
 	})
 }
+
+// Список ожидающих сверки попыток включает reserved и uncertain, но не
+// активированные, и отдаёт их в порядке начала.
+func TestGiftAttemptPendingList(t *testing.T) {
+	eachStore(t, func(t *testing.T, st Storage) {
+		ctx := context.Background()
+		const (
+			first  = "ga-pending-first"
+			second = "ga-pending-second"
+			done   = "ga-pending-done"
+		)
+		gaCreate(t, st, first)
+		gaCreate(t, st, second)
+		gaCreate(t, st, done)
+		t1 := gaTime(t, "2026-12-15T15:00:00Z")
+		t2 := gaTime(t, "2026-12-15T15:01:00Z")
+		if res, err := st.ReserveGiftAttempt(ctx, first, 960001, t1, gaExpire); err != nil || res.Status != GiftReserveOK {
+			t.Fatalf("резерв first: %+v err=%v", res, err)
+		}
+		if res, err := st.ReserveGiftAttempt(ctx, second, 960002, t2, gaExpire); err != nil || res.Status != GiftReserveOK {
+			t.Fatalf("резерв second: %+v err=%v", res, err)
+		}
+		if err := st.MarkGiftAttemptUncertain(ctx, second, 960002, t2.Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := st.ReserveGiftAttempt(ctx, done, 960003, t1, gaExpire); err != nil || res.Status != GiftReserveOK {
+			t.Fatalf("резерв done: %+v err=%v", res, err)
+		}
+		if _, err := st.CompleteGiftActivation(ctx, done, 960003, gaNow, gaExpire); err != nil {
+			t.Fatal(err)
+		}
+
+		list, err := st.PendingGiftAttempts(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("ожидающих сверки попыток %d, ждали 2: %+v", len(list), list)
+		}
+		if list[0].Code != first || list[0].State != model.GiftAttemptReserved || list[0].TelegramID != 960001 {
+			t.Fatalf("первая попытка: %+v", list[0])
+		}
+		if list[1].Code != second || list[1].State != model.GiftAttemptUncertain || list[1].TelegramID != 960002 {
+			t.Fatalf("вторая попытка: %+v", list[1])
+		}
+		limited, err := st.PendingGiftAttempts(ctx, 1)
+		if err != nil || len(limited) != 1 || limited[0].Code != first {
+			t.Fatalf("лимит списка: %+v err=%v", limited, err)
+		}
+	})
+}

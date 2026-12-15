@@ -91,6 +91,9 @@ type Storage interface {
 	ReserveGiftAttempt(ctx context.Context, code string, tgID int64, now time.Time, plannedExpire string) (GiftReserveResult, error)
 	// GiftAttempt читает сохранённую попытку по коду подарка.
 	GiftAttempt(ctx context.Context, code string) (*model.GiftAttempt, error)
+	// PendingGiftAttempts возвращает попытки, ожидающие сверки с панелью
+	// (reserved/uncertain), начиная с самых ранних, не больше limit.
+	PendingGiftAttempts(ctx context.Context, limit int) ([]model.GiftAttempt, error)
 	// MarkGiftAttemptUncertain переводит зарезервированную попытку в ожидание
 	// сверки: подарок не освобождается до установления исхода.
 	MarkGiftAttemptUncertain(ctx context.Context, code string, tgID int64, at string) error

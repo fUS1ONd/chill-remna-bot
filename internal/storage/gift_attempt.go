@@ -56,6 +56,32 @@ func (b *base) GiftAttempt(ctx context.Context, code string) (*model.GiftAttempt
 	return b.giftAttemptQ(ctx, b.db, code)
 }
 
+// PendingGiftAttempts читает попытки в ожидании сверки с панелью. Коды
+// подарков нужны вызывающему для сверки и в журнал не пишутся.
+func (b *base) PendingGiftAttempts(ctx context.Context, limit int) ([]model.GiftAttempt, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), limit передаётся биндовым параметром
+	rows, err := b.db.QueryContext(ctx,
+		"SELECT code, tg_id, state, planned_expire, activated_at, started_at, updated_at "+
+			"FROM gift_attempts WHERE state IN ('reserved', 'uncertain') "+
+			"ORDER BY started_at ASC, code ASC LIMIT "+b.ph(1), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.GiftAttempt
+	for rows.Next() {
+		a, err := scanGiftAttempt(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // ReserveGiftAttempt атомарно проверяет доступность подарка, историю и
 // занятость аккаунта, затем сохраняет попытку до обращения к панели.
 // Уникальность строки попытки по подарку и строк-держателей по каждому

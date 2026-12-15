@@ -114,6 +114,30 @@ func (s *fakeStore) GiftAttempt(_ context.Context, code string) (*model.GiftAtte
 	return &cp, nil
 }
 
+func (s *fakeStore) PendingGiftAttempts(_ context.Context, limit int) ([]model.GiftAttempt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var out []model.GiftAttempt
+	for _, att := range s.giftAttempts {
+		if att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain {
+			out = append(out, *att)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartedAt != out[j].StartedAt {
+			return out[i].StartedAt < out[j].StartedAt
+		}
+		return out[i].Code < out[j].Code
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
 func (s *fakeStore) MarkGiftAttemptUncertain(_ context.Context, code string, tgID int64, at string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
