@@ -31,6 +31,9 @@ const (
 type GiftEligibilityResult struct {
 	Status   string
 	Deadline string
+	// Recipient — получатель уже активированного подарка (для повтора
+	// победителя и безопасного показа чужого повтора).
+	Recipient int64
 }
 
 // serverNow — серверное время для проверок срока активации. Поле a.now
@@ -75,12 +78,20 @@ func (a *App) CheckGiftEligibility(ctx context.Context, tgID int64, code string)
 	case model.GiftStatusRevoked:
 		return GiftEligibilityResult{Status: model.GiftStatusRevoked, Deadline: deadline}
 	case model.GiftStatusActivated:
-		return GiftEligibilityResult{Status: model.GiftStatusActivated, Deadline: deadline}
+		return GiftEligibilityResult{Status: model.GiftStatusActivated, Deadline: deadline, Recipient: inv.GiftRecipient}
 	case model.GiftStatusExpired:
 		return GiftEligibilityResult{Status: model.GiftStatusExpired, Deadline: deadline}
 	case model.GiftStatusAvailable:
 	default:
 		return GiftEligibilityResult{Status: model.GiftStatusInvalid}
+	}
+	att, err := a.store.GiftAttempt(ctx, code)
+	if err != nil {
+		a.log.Warn("gift check: попытка активации", "err", err)
+		return GiftEligibilityResult{Status: GiftCheckRetry}
+	}
+	if att != nil && (att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
+		return GiftEligibilityResult{Status: model.GiftStatusChecking, Deadline: deadline}
 	}
 	if tgID == 0 {
 		return GiftEligibilityResult{Status: GiftCheckRetry}

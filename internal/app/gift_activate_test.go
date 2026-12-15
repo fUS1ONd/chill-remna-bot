@@ -44,6 +44,9 @@ type giftActivationPanel struct {
 	// writeMode: "" — обычная запись; "drop" — записать и оборвать ответ;
 	// "wrong_squads" — записать состав с WL servers вместо запрошенного.
 	writeMode string
+	// beforeWrite вызывается при получении запроса на запись до применения:
+	// сценарий гонки проверяет, что попытка уже сохранена в базе.
+	beforeWrite func()
 
 	writeAttempts int
 	writes        int
@@ -106,6 +109,12 @@ func (p *giftActivationPanel) setWriteMode(mode string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.writeMode = mode
+}
+
+func (p *giftActivationPanel) setBeforeWrite(fn func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.beforeWrite = fn
 }
 
 func (p *giftActivationPanel) userByTelegram(id int64) *giftPanelUser {
@@ -317,6 +326,9 @@ func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 				w.WriteHeader(p.writeStatus)
 				_, _ = w.Write([]byte(`{"message":"panel refused"}`))
 				return
+			}
+			if p.beforeWrite != nil {
+				p.beforeWrite()
 			}
 			if path == "/api/users" {
 				u := p.applyWriteLocked(r.Method, body)
@@ -836,12 +848,30 @@ func TestGiftActivate_PanelRefusalReleasesGift(t *testing.T) {
 	assertGiftNotConsumed(t, fs, code)
 	assertGiftNoAccessGranted(t, a, fs, uid)
 
+	// Запоминаем кнопку повтора с экрана отказа, пока не открыли подарок
+	// другим получателем (у двойника Telegram последняя клавиатура общая).
+	retryData := ""
+	for _, row := range fm.lastKB {
+		for _, b := range row {
+			if b.Text == "Попробовать снова" {
+				retryData = b.CallbackData
+			}
+		}
+	}
+
 	// Подарок свободен: другой подходящий человек видит условия и кнопку.
 	assertGiftAvailableForOther(t, a, fm, code, uid+1)
 
 	// Панель восстановилась — повтор по той же ссылке выдаёт подписку.
 	panel.setWriteStatus(0)
-	pressGiftButtonFor(t, a, fm, uid, "Попробовать снова")
+	if retryData == "" {
+		t.Fatal("не запомнили callback кнопки «Попробовать снова»")
+	}
+	beforeTexts := len(fm.texts)
+	a.handleCallback(ctx, cb(uid, retryData))
+	if len(fm.texts) == beforeTexts {
+		t.Fatal("кнопка «Попробовать снова» ничего не ответила")
+	}
 	got = pressGiftButtonFor(t, a, fm, uid, "🎁 Активировать")
 	requireGiftScreenText(t, got, "🎁 Подарок активирован")
 	inv, _ := fs.GetInvite(ctx, code)
@@ -947,7 +977,10 @@ func TestGiftActivate_CompositionMismatchIsNotSuccess(t *testing.T) {
 	if strings.Contains(got, "🎁 Подарок активирован") || strings.Contains(got, "Подключить VPN") {
 		t.Fatalf("при неверном составе подписки показан успех:\n%s", got)
 	}
-	requireGiftScreenText(t, got, "Проверяем активацию", "Проверить статус")
+	requireGiftScreenText(t, got, "Проверяем активацию")
+	if !containsString(giftKeyboardLabels(fm.lastKB), "Проверить статус") {
+		t.Fatalf("при неверном составе нет кнопки проверки статуса: %v", fm.lastKB)
+	}
 	inv, _ := fs.GetInvite(ctx, code)
 	if inv == nil || inv.GiftState == model.GiftStateActivated || inv.GiftRecipient != 0 {
 		t.Fatalf("при неверном составе подарок отмечен активированным: %+v", inv)
@@ -1009,6 +1042,43 @@ func TestGiftActivate_ConfirmRechecksHistory(t *testing.T) {
 	}
 	assertGiftNotConsumed(t, fs, code)
 	assertGiftAvailableForOther(t, a, fm, code, uid+1)
+	if strings.Contains(logs.String(), code) {
+		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+	}
+}
+
+// Дополнительная подписка рядом с выданной учёткой не допускается: итоговый
+// состав содержит только основную подписку с users_squad.
+func TestGiftActivate_ExistingAddSubIsNotSuccess(t *testing.T) {
+	panel := newGiftActivationPanel()
+	a, fm, fs, logs := giftActivateTestApp(t, panel)
+	ctx := context.Background()
+	const uid = int64(1000005651)
+	const code = "actgiftaddsub"
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC) }
+	createGift(t, fs, code, deadline, nil)
+	addName := fmt.Sprintf("tg_%d_addsub", uid)
+	panel.mu.Lock()
+	panel.users[addName] = &giftPanelUser{
+		UUID: "uuid-addsub", ID: 777, Username: addName, Tag: "CHILLBOT_ADD",
+		Status: "ACTIVE", ExpireAt: deadline.Format(time.RFC3339),
+		SubURL: "https://sub.example/" + addName,
+	}
+	panel.mu.Unlock()
+
+	got := pressGiftActivate(t, a, fm, uid, code)
+	if strings.Contains(got, "🎁 Подарок активирован") || strings.Contains(got, "Подключить VPN") {
+		t.Fatalf("при наличии доп-подписки показан успех:\n%s", got)
+	}
+	requireGiftScreenText(t, got, "Проверяем активацию")
+	inv, _ := fs.GetInvite(ctx, code)
+	if inv == nil || inv.GiftState == model.GiftStateActivated || inv.GiftRecipient != 0 {
+		t.Fatalf("при наличии доп-подписки подарок отмечен активированным: %+v", inv)
+	}
+	if a.accessGranted(ctx, uid) {
+		t.Fatal("при наличии доп-подписки выдан Доступ")
+	}
 	if strings.Contains(logs.String(), code) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
 	}

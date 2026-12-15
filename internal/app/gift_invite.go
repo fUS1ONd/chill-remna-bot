@@ -60,7 +60,7 @@ func (a *App) GiftPreview(ctx context.Context, code string) web.GiftPreviewDTO {
 		return web.GiftPreviewDTO{Invite: true}
 	}
 	return web.GiftPreviewDTO{
-		State:    inv.GiftStatus(a.serverNow()),
+		State:    a.giftDisplayStatus(ctx, inv),
 		Deadline: formatGiftDeadline(inv.ExpiresAt),
 	}
 }
@@ -111,7 +111,7 @@ func (a *App) giftStartInvite(ctx context.Context, start string) (inv *model.Inv
 	if got == nil || !got.Gift() {
 		return nil, false
 	}
-	if got.GiftStatus(a.serverNow()) != model.GiftStatusAvailable {
+	if a.giftDisplayStatus(ctx, got) != model.GiftStatusAvailable {
 		return nil, true
 	}
 	return got, true
@@ -228,12 +228,18 @@ func (a *App) openGiftStart(ctx context.Context, chatID int64, payload string) b
 		return false
 	}
 	deadline := formatGiftDeadline(inv.ExpiresAt)
-	a.sendGiftScreen(ctx, chatID, inv.GiftStatus(a.serverNow()), code, deadline)
+	status := a.giftDisplayStatus(ctx, inv)
+	if status == model.GiftStatusActivated && inv.GiftRecipient == chatID {
+		a.sendGiftRepeatScreen(ctx, chatID, a.giftActivatedExpire(ctx, code, inv))
+		return true
+	}
+	a.sendGiftScreen(ctx, chatID, status, code, deadline)
 	return true
 }
 
-// sendGiftScreen отправляет экран подарка по образцу. Кнопка активации пока
-// только даёт нейтральный отклик — выдачу делает отдельный тикет.
+// sendGiftScreen отправляет экран подарка по образцу. Для доступного подарка
+// кнопка ведёт на проверку допуска и подтверждение, для сверки — на проверку
+// статуса.
 func (a *App) sendGiftScreen(ctx context.Context, chatID int64, state, code, deadline string) {
 	lang := a.lang(chatID)
 	var text string
@@ -256,6 +262,8 @@ func (a *App) sendGiftScreen(ctx context.Context, chatID int64, state, code, dea
 		text = i18n.T(lang, "gift.revoked")
 	case model.GiftStatusActivated:
 		text = i18n.T(lang, "gift.activated")
+	case model.GiftStatusChecking:
+		text = i18n.T(lang, "gift.checking_activation")
 	default:
 		text = i18n.T(lang, "gift.invalid")
 	}
@@ -271,11 +279,32 @@ func (a *App) sendGiftScreen(ctx context.Context, chatID int64, state, code, dea
 			rows = append(rows, []models.InlineKeyboardButton{btn(browser, cbGift+":browser")})
 		}
 	}
+	if state == model.GiftStatusChecking && code != "" {
+		rows = append(rows, []models.InlineKeyboardButton{
+			btn(i18n.T(lang, "gift.btn_check_status"), cbGift+":status:"+code),
+		})
+	}
 	a.sendKB(ctx, chatID, text, rows)
 }
 
-// onGiftCallback отвечает на кнопки экрана подарка. «Активировать» запускает
-// общую проверку допуска, ничего не списывая: выдачу делает подтверждение.
+// sendGiftConfirmScreen — экран подтверждения выдачи по образцу 05: условия и
+// единственная кнопка «Активировать», запускающая общую операцию выдачи.
+func (a *App) sendGiftConfirmScreen(ctx context.Context, chatID int64, code, deadline string) {
+	lang := a.lang(chatID)
+	var text string
+	if deadline != "" {
+		text = i18n.T(lang, "gift.available", deadline)
+	} else {
+		text = i18n.T(lang, "gift.available_nodate")
+	}
+	rows := [][]models.InlineKeyboardButton{{
+		btn(i18n.T(lang, "gift.btn_activate"), cbGift+":confirm:"+code),
+	}}
+	a.sendKB(ctx, chatID, text, rows)
+}
+
+// onGiftCallback отвечает на кнопки экрана подарка. «Активировать» на
+// условиях запускает проверку допуска, «подтверждение» — общую выдачу.
 func (a *App) onGiftCallback(ctx context.Context, chatID int64, cq *models.CallbackQuery) {
 	lang := a.lang(chatID)
 	rest := strings.TrimPrefix(cq.Data, cbGift+":")
@@ -289,6 +318,17 @@ func (a *App) onGiftCallback(ctx context.Context, chatID int64, cq *models.Callb
 		}
 		res := a.CheckGiftEligibility(ctx, chatID, code)
 		a.sendGiftEligibilityScreen(ctx, chatID, res, code)
+	case "confirm":
+		a.msg.AnswerCallback(ctx, cq.ID)
+		a.sendKB(ctx, chatID, i18n.T(lang, "gift.activating"), nil)
+		res := a.ActivateGift(ctx, chatID, code)
+		a.sendGiftActivationResult(ctx, chatID, res, code)
+	case "status":
+		a.msg.AnswerCallback(ctx, cq.ID)
+		a.sendGiftStatusScreen(ctx, chatID, code)
+	case "sub":
+		a.msg.AnswerCallback(ctx, cq.ID)
+		a.showMySubs(ctx, chatID)
 	case "browser":
 		a.msg.AnswerCallbackText(ctx, cq.ID, i18n.T(lang, "gift.browser_fail"))
 	default:
@@ -302,7 +342,16 @@ func (a *App) sendGiftEligibilityScreen(ctx context.Context, chatID int64, res G
 	lang := a.lang(chatID)
 	switch res.Status {
 	case GiftCheckEligible:
-		a.sendGiftScreen(ctx, chatID, model.GiftStatusAvailable, code, res.Deadline)
+		a.sendGiftConfirmScreen(ctx, chatID, code, res.Deadline)
+	case model.GiftStatusChecking:
+		a.sendGiftScreen(ctx, chatID, model.GiftStatusChecking, code, res.Deadline)
+	case model.GiftStatusActivated:
+		if res.Recipient == chatID && chatID != 0 && a.store != nil {
+			inv, _ := a.store.GetInvite(ctx, code)
+			a.sendGiftRepeatScreen(ctx, chatID, a.giftActivatedExpire(ctx, code, inv))
+			return
+		}
+		a.sendGiftScreen(ctx, chatID, res.Status, code, res.Deadline)
 	case GiftCheckTrial:
 		a.sendKB(ctx, chatID, i18n.T(lang, "gift.check_trial"), nil)
 	case GiftCheckSubscribed:
