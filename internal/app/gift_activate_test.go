@@ -66,21 +66,23 @@ type giftPanelSquad struct {
 }
 
 type giftPanelUser struct {
-	UUID       string
-	ID         int64
-	Username   string
-	TelegramID int64
-	Email      string
-	Tag        string
-	Status     string
-	ExpireAt   string
-	Traffic    int64
-	Strategy   string
-	HWID       *int
-	Squads     []string
-	External   string
-	CreatedAt  string
-	SubURL     string
+	UUID        string
+	ID          int64
+	Username    string
+	TelegramID  int64
+	Email       string
+	Tag         string
+	Status      string
+	ExpireAt    string
+	Traffic     int64
+	TrafficUsed int64
+	Strategy    string
+	HWID        *int
+	Squads      []string
+	External    string
+	CreatedAt   string
+	SubURL      string
+	Devices     int
 }
 
 func newGiftActivationPanel() *giftActivationPanel {
@@ -150,6 +152,28 @@ func (p *giftActivationPanel) setBeforeWrite(fn func()) {
 	p.beforeWrite = fn
 }
 
+// setUsage задаёт израсходованный трафик и число подключённых устройств
+// учётки панели: сценарий привязки проверяет, что они не меняются.
+func (p *giftActivationPanel) setUsage(username string, used int64, devices int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	u := p.users[username]
+	if u == nil {
+		return
+	}
+	u.TrafficUsed = used
+	u.Devices = devices
+}
+
+// seedUser добавляет готовую учётку панели (например, занятый Telegram).
+func (p *giftActivationPanel) seedUser(u giftPanelUser) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cp := u
+	cp.Squads = append([]string(nil), u.Squads...)
+	p.users[u.Username] = &cp
+}
+
 func (p *giftActivationPanel) userByTelegram(id int64) *giftPanelUser {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -195,6 +219,7 @@ func (p *giftActivationPanel) userJSON(u *giftPanelUser) map[string]any {
 		"subscriptionUrl":      u.SubURL,
 		"createdAt":            u.CreatedAt,
 		"trafficLimitBytes":    u.Traffic,
+		"usedTrafficBytes":     u.TrafficUsed,
 		"trafficLimitStrategy": u.Strategy,
 		"usedTrafficBytes":     p.trafficUsed[u.TelegramID],
 		"userTraffic":          map[string]any{"usedTrafficBytes": p.trafficUsed[u.TelegramID]},
@@ -487,8 +512,27 @@ func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`{"message":"not found"}`))
 			return
 		}
-		if strings.HasPrefix(path, "/api/hwid/devices/") {
-			_, _ = w.Write([]byte(`{"response":{"total":0,"devices":[]}}`))
+		if rest, ok := strings.CutPrefix(path, "/api/hwid/devices/"); ok {
+			u := p.findLocked(rest)
+			total := 0
+			devices := []any{}
+			if u != nil {
+				total = u.Devices
+				for i := 0; i < total; i++ {
+					devices = append(devices, map[string]any{
+						"hwid":        u.Username + "-dev-" + strconv.Itoa(i+1),
+						"platform":    "Linux",
+						"osVersion":   "6.0",
+						"deviceModel": "Test",
+						"userAgent":   "test-client",
+						"createdAt":   "2026-12-15T13:00:00Z",
+						"updatedAt":   "2026-12-15T13:30:00Z",
+					})
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"response": map[string]any{"total": total, "devices": devices},
+			})
 			return
 		}
 		if path == "/api/users/stream" {
