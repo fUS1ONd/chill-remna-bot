@@ -246,6 +246,8 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 	// Время успешной выдачи фиксируется непосредственно перед резервированием:
 	// пока захватывались замки и читался список сквадов, граница срока могла
 	// наступить.
+	releaseActive := a.beginGiftActive(code)
+	defer releaseActive()
 	now = a.serverNow().UTC().Truncate(time.Second)
 	expireAt := now.Add(giftDuration).Format(time.RFC3339)
 	reserved, err := a.store.ReserveGiftAttempt(ctx, code, tgID, now, expireAt)
@@ -373,6 +375,13 @@ func (a *App) verifyGiftSubscription(ctx context.Context, panel *remnawave.Clien
 	if pu == nil {
 		return false, nil
 	}
+	return a.giftCompositionMatches(ctx, panel, pu, tgID, squadUUID, expireAt)
+}
+
+// giftCompositionMatches проверяет итоговый состав выданной подписки:
+// только users_squad, без внешнего сквада и доп-подписки, 256 ГБ без сброса,
+// два устройства и точно тот срок. Общий для активации и сверки попытки.
+func (a *App) giftCompositionMatches(ctx context.Context, panel *remnawave.Client, pu *remnawave.PanelUser, tgID int64, squadUUID, expireAt string) (bool, error) {
 	if len(pu.InternalSquads) != 1 || pu.InternalSquads[0] != squadUUID {
 		return false, nil
 	}

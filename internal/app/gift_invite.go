@@ -227,13 +227,7 @@ func (a *App) openGiftStart(ctx context.Context, chatID int64, payload string) b
 	if !inv.Gift() {
 		return false
 	}
-	deadline := formatGiftDeadline(inv.ExpiresAt)
-	status := a.giftDisplayStatus(ctx, inv)
-	if status == model.GiftStatusActivated && inv.GiftRecipient == chatID {
-		a.sendGiftRepeatScreen(ctx, chatID, a.giftActivatedExpire(ctx, code, inv))
-		return true
-	}
-	a.sendGiftScreen(ctx, chatID, status, code, deadline)
+	a.sendGiftCurrentScreen(ctx, chatID, code, inv)
 	return true
 }
 
@@ -308,7 +302,12 @@ func (a *App) onGiftCallback(ctx context.Context, chatID int64, cq *models.Callb
 		a.sendGiftActivationResult(ctx, chatID, res, code)
 	case "status":
 		a.msg.AnswerCallback(ctx, cq.ID)
-		a.sendGiftStatusScreen(ctx, chatID, code)
+		a.sendKB(ctx, chatID, i18n.T(lang, "gift.checking_status"), nil)
+		res := a.reconcileGiftAttempt(ctx, code)
+		a.sendGiftRecoveryResult(ctx, chatID, code, res)
+	case "open":
+		a.msg.AnswerCallback(ctx, cq.ID)
+		a.showGiftByCode(ctx, chatID, code)
 	case "sub":
 		a.msg.AnswerCallback(ctx, cq.ID)
 		if a.denyAccess(ctx, chatID, chatID == a.cfg.AdminID) {

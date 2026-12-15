@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +38,37 @@ func giftRecoveryUID() int64 {
 	return 2_000_000_000_000 + giftRecoveryUniq()%900_000_000
 }
 
+// giftRecoveryPGSchema создаёт отдельную схему для интеграционного прогона
+// приложения: тесты хранилища в соседнем пакете чистят общие таблицы, и без
+// изоляции прогоны мешали бы друг другу. Схема удаляется после теста.
+func giftRecoveryPGSchema(t *testing.T, dsn string) string {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("подключение к PostgreSQL: %v", err)
+	}
+	schema := fmt.Sprintf("gift_recovery_%d", giftRecoveryUniq())
+	if _, err := db.Exec("CREATE SCHEMA " + schema); err != nil {
+		_ = db.Close()
+		t.Fatalf("создание схемы PostgreSQL: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec("DROP SCHEMA " + schema + " CASCADE")
+		_ = db.Close()
+	})
+	if strings.Contains(dsn, "://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatalf("разбор TEST_POSTGRES_DSN: %v", err)
+		}
+		q := u.Query()
+		q.Set("search_path", schema)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return dsn + " search_path=" + schema
+}
+
 func giftRecoveryEachStore(t *testing.T, fn func(t *testing.T, st storage.Storage)) {
 	t.Helper()
 	run := func(t *testing.T, kind, dsn string) {
@@ -55,7 +88,7 @@ func giftRecoveryEachStore(t *testing.T, fn func(t *testing.T, st storage.Storag
 	})
 	if dsn := os.Getenv("TEST_POSTGRES_DSN"); dsn != "" {
 		t.Run("postgres", func(t *testing.T) {
-			run(t, model.DBPostgres, dsn)
+			run(t, model.DBPostgres, giftRecoveryPGSchema(t, dsn))
 		})
 	}
 }
@@ -343,8 +376,15 @@ func TestGiftRecovery_RealStoreAbsenceRespectsDeadline(t *testing.T) {
 			}
 			other := giftRecoveryUID()
 			a2, fm2, logs2 := giftRecoveryStoreApp(t, st, panel, now)
-			foreign := pressGiftActivate(t, a2, fm2, other, code)
-			requireGiftScreenText(t, foreign, "Срок активации истёк")
+			foreign := openGiftScreenFor(t, a2, fm2, other, code)
+			requireGiftScreenText(t, foreign, "Срок активации истёк",
+				"Забрать подарок можно было до "+formatGiftTestDeadline(deadline))
+			if containsString(giftKeyboardLabels(fm2.lastKB), "🎁 Активировать") {
+				t.Fatalf("у просроченного подарка есть кнопка активации: %v", fm2.lastKB)
+			}
+			before := len(fm2.texts)
+			a2.handleCallback(ctx, cb(other, cbGift+":act:"+code))
+			requireGiftScreenText(t, strings.Join(fm2.texts[before:], "\n"), "Срок активации истёк")
 			if attempts, writes, users, _ := panel.snapshot(); attempts != 0 || writes != 0 || users != 0 {
 				t.Fatalf("просроченный подарок записал в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
 			}
@@ -405,6 +445,152 @@ func TestGiftRecovery_RealStorePanelUnavailableSurvivesRestart(t *testing.T) {
 		}
 		if strings.Contains(logs1.String(), code) || strings.Contains(logs2.String(), code) {
 			t.Fatalf("код подарка попал в лог:\n%s\n%s", logs1.String(), logs2.String())
+		}
+	})
+}
+
+// Стартовая (фоновая) сверка после перезапуска сама находит успех панели,
+// фиксирует его с исходным сроком и уведомляет получателя; повторный проход
+// идемпотентен.
+func TestGiftRecovery_RealStoreStartupPass(t *testing.T) {
+	giftRecoveryEachStore(t, func(t *testing.T, st storage.Storage) {
+		ctx := context.Background()
+		started := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+		deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+		plannedExpire := started.Add(acGiftExpiry).Format(time.RFC3339)
+		uid := giftRecoveryUID()
+		code := giftRecoveryCode("recstartup")
+		giftRecoveryCreateInvite(t, st, code, started, deadline)
+
+		panel := newGiftActivationPanel()
+		seedGiftRecoveryPanelUser(panel, uid, plannedExpire)
+		res, err := st.ReserveGiftAttempt(ctx, code, uid, started, plannedExpire)
+		if err != nil || res.Status != storage.GiftReserveOK {
+			t.Fatalf("подготовка reserved-попытки: %+v err=%v", res, err)
+		}
+
+		// Рестарт: локальная фиксация не выполнялась, панель уже содержит
+		// выданную подписку.
+		a, fm, logs := giftRecoveryStoreApp(t, st, panel, started)
+		a.recoverGiftAttempts(ctx)
+		requireGiftScreenText(t, fm.joined(),
+			"✅ Подарок активирован",
+			"Подписка до "+formatGiftTestDeadline(started.Add(acGiftExpiry)),
+		)
+		if !containsString(giftKeyboardLabels(fm.lastKB), "Подключить VPN") {
+			t.Fatalf("стартовая сверка не предложила подключение: %v", fm.lastKB)
+		}
+		att, err := st.GiftAttempt(ctx, code)
+		if err != nil || att == nil || att.State != model.GiftAttemptActivated ||
+			att.TelegramID != uid || att.PlannedExpire != plannedExpire {
+			t.Fatalf("попытка после стартовой сверки: %+v err=%v", att, err)
+		}
+		inv, err := st.GetInvite(ctx, code)
+		if err != nil || inv == nil || inv.GiftState != model.GiftStateActivated ||
+			inv.GiftRecipient != uid || inv.GiftActivatedAt != started.Format(time.RFC3339) {
+			t.Fatalf("подарок после стартовой сверки: %+v err=%v", inv, err)
+		}
+		u, err := st.GetUser(ctx, uid)
+		if err != nil || u == nil || !u.Whitelisted || u.TrialUsedAt == "" ||
+			u.SubExpireAt != plannedExpire || u.NotifyKind != "gift" {
+			t.Fatalf("пользователь после стартовой сверки: %+v err=%v", u, err)
+		}
+		if attempts, writes, users, _ := panel.snapshot(); attempts != 0 || writes != 0 || users != 1 {
+			t.Fatalf("стартовая сверка записала в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+		}
+
+		before := len(fm.texts)
+		a.recoverGiftAttempts(ctx)
+		if len(fm.texts) != before {
+			t.Fatalf("повторный стартовый проход отправил лишние сообщения: %d -> %d", before, len(fm.texts))
+		}
+		if u2, _ := st.GetUser(ctx, uid); u2 == nil || u2.SubExpireAt != plannedExpire {
+			t.Fatalf("повторный стартовый проход изменил срок: %+v", u2)
+		}
+		if strings.Contains(logs.String(), code) {
+			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+		}
+	})
+}
+
+// Сверка не освобождает подарок, пока выдача ещё выполняется в панели:
+// иначе отсутствие записи до её появления было бы принято за отказ.
+func TestGiftRecovery_RealStoreDoesNotReleaseInFlightAttempt(t *testing.T) {
+	giftRecoveryEachStore(t, func(t *testing.T, st storage.Storage) {
+		ctx := context.Background()
+		now := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+		deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+		wantExpire := now.Add(acGiftExpiry).Format(time.RFC3339)
+		uid := giftRecoveryUID()
+		code := giftRecoveryCode("recinflight")
+		giftRecoveryCreateInvite(t, st, code, now, deadline)
+
+		panel := newGiftActivationPanel()
+		a, fm, logs := giftRecoveryStoreApp(t, st, panel, now)
+		openGiftScreenFor(t, a, fm, uid, code)
+
+		entered := make(chan struct{})
+		gate := make(chan struct{})
+		var once bool
+		panel.setBeforeWrite(func() {
+			if !once {
+				once = true
+				close(entered)
+			}
+			<-gate
+		})
+		done := make(chan struct{})
+		go func() {
+			a.handleCallback(ctx, cb(uid, cbGift+":act:"+code))
+			close(done)
+		}()
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("запрос активации не дошёл до панели")
+		}
+
+		recovered := make(chan struct{})
+		go func() {
+			a.recoverGiftAttempts(ctx)
+			close(recovered)
+		}()
+		select {
+		case <-recovered:
+		case <-time.After(5 * time.Second):
+			close(gate)
+			t.Fatal("сверка во время идущей выдачи зависла")
+		}
+		if att, _ := st.GiftAttempt(ctx, code); att == nil || att.State != model.GiftAttemptReserved || att.TelegramID != uid {
+			close(gate)
+			t.Fatalf("сверка изменила идущую попытку: %+v", att)
+		}
+		if inv, _ := st.GetInvite(ctx, code); inv == nil || inv.GiftState != model.GiftStateAvailable || inv.GiftRecipient != 0 {
+			close(gate)
+			t.Fatalf("сверка изменила подарок во время выдачи: %+v", inv)
+		}
+		if dto := a.GiftPreview(ctx, code); dto.State != model.GiftStatusChecking {
+			close(gate)
+			t.Fatalf("предпросмотр во время выдачи: %+v", dto)
+		}
+
+		close(gate)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("активация не завершилась")
+		}
+		if inv, _ := st.GetInvite(ctx, code); inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != uid {
+			t.Fatalf("подарок после идущей выдачи: %+v", inv)
+		}
+		if u, _ := st.GetUser(ctx, uid); u == nil || !u.Whitelisted || u.SubExpireAt != wantExpire {
+			t.Fatalf("пользователь после идущей выдачи: %+v", u)
+		}
+		if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
+			t.Fatalf("панель после идущей выдачи: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+		}
+		if strings.Contains(logs.String(), code) {
+			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
 		}
 	})
 }

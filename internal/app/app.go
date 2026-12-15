@@ -168,6 +168,12 @@ type App struct {
 	bootAt time.Time
 	// now подменяет серверное время в проверках срока подарка; nil — time.Now.
 	now func() time.Time
+	// giftOpMu защищает отметки идущей выдачи подарка и сверки попытки:
+	// пока запрос в панель ещё выполняется, сверка не вправе признать
+	// отсутствие выдачи и освободить подарок.
+	giftOpMu        sync.Mutex
+	giftActive      map[string]int
+	giftReconciling map[string]bool
 
 	rwSeen    map[string]time.Time
 	rwSweptAt time.Time
@@ -771,6 +777,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.notifyUpdated(ctx)
 	a.noticeRestored(ctx)
 	go a.noticeTrafficRollback(ctx)
+	go a.RunGiftRecovery(ctx)
 	a.resumeBroadcast(ctx)
 	a.cleanupWebhookApplyMsg(ctx)
 	a.cleanupBotPortMsg(ctx)

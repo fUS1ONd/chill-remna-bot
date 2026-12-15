@@ -481,3 +481,95 @@ func TestGiftRecovery_CompositionMismatchStaysPending(t *testing.T) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
 	}
 }
+
+// Фоновая (стартовая) сверка сама доводит сохранённую попытку до успеха и
+// уведомляет получателя; сбой отправки уведомления не добавляет срок, а
+// повторный проход не выдаёт второй подписки и не шлёт повторных сообщений.
+func TestGiftRecovery_BackgroundPassAndNotificationFailure(t *testing.T) {
+	ctx := context.Background()
+	started := time.Date(2026, 12, 15, 15, 0, 0, 0, time.UTC)
+	plannedExpire := started.Add(acGiftExpiry).Format(time.RFC3339)
+	deadline := time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)
+
+	t.Run("уведомление доставлено", func(t *testing.T) {
+		panel := newGiftActivationPanel()
+		const uid = int64(1000010701)
+		const code = "recoverbackground"
+		seedGiftRecoveryPanelUser(panel, uid, plannedExpire)
+		a, fm, fs, logs := giftActivateTestApp(t, panel)
+		a.now = func() time.Time { return started }
+		createGift(t, fs, code, deadline, nil)
+		seedFakeGiftAttempt(fs, code, uid, model.GiftAttemptReserved, started, plannedExpire)
+
+		a.recoverGiftAttempts(ctx)
+		joined := fm.joined()
+		requireGiftScreenText(t, joined,
+			"✅ Подарок активирован",
+			"Подписка до "+formatGiftTestDeadline(started.Add(acGiftExpiry)),
+		)
+		if !containsString(giftKeyboardLabels(fm.lastKB), "Подключить VPN") {
+			t.Fatalf("фоновая сверка не предложила подключение: %v", fm.lastKB)
+		}
+		if att, _ := fs.GiftAttempt(ctx, code); att == nil || att.State != model.GiftAttemptActivated ||
+			att.TelegramID != uid || att.PlannedExpire != plannedExpire {
+			t.Fatalf("попытка после фоновой сверки: %+v", att)
+		}
+		if inv, _ := fs.GetInvite(ctx, code); inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != uid {
+			t.Fatalf("подарок после фоновой сверки: %+v", inv)
+		}
+		if u, _ := fs.GetUser(ctx, uid); u == nil || !u.Whitelisted || u.SubExpireAt != plannedExpire || u.TrialUsedAt == "" {
+			t.Fatalf("пользователь после фоновой сверки: %+v", u)
+		}
+		if attempts, writes, users, _ := panel.snapshot(); attempts != 0 || writes != 0 || users != 1 {
+			t.Fatalf("фоновая сверка записала в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+		}
+
+		before := len(fm.texts)
+		a.recoverGiftAttempts(ctx)
+		if len(fm.texts) != before {
+			t.Fatalf("повторный проход фоновой сверки отправил лишние сообщения: %d -> %d", before, len(fm.texts))
+		}
+		if u, _ := fs.GetUser(ctx, uid); u == nil || u.SubExpireAt != plannedExpire {
+			t.Fatalf("повторный проход изменил срок: %+v", u)
+		}
+		if strings.Contains(logs.String(), code) {
+			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+		}
+	})
+
+	t.Run("сбой отправки уведомления", func(t *testing.T) {
+		panel := newGiftActivationPanel()
+		const uid = int64(1000010702)
+		const code = "recovernotifybg"
+		seedGiftRecoveryPanelUser(panel, uid, plannedExpire)
+		a, fm, fs, logs := giftActivateTestApp(t, panel)
+		a.now = func() time.Time { return started }
+		createGift(t, fs, code, deadline, nil)
+		seedFakeGiftAttempt(fs, code, uid, model.GiftAttemptUncertain, started, plannedExpire)
+
+		fm.kbFail = true
+		a.recoverGiftAttempts(ctx)
+		if att, _ := fs.GiftAttempt(ctx, code); att == nil || att.State != model.GiftAttemptActivated ||
+			att.TelegramID != uid || att.PlannedExpire != plannedExpire {
+			t.Fatalf("попытка после сбоя уведомления: %+v", att)
+		}
+		if inv, _ := fs.GetInvite(ctx, code); inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != uid {
+			t.Fatalf("подарок после сбоя уведомления: %+v", inv)
+		}
+		if u, _ := fs.GetUser(ctx, uid); u == nil || !u.Whitelisted || u.SubExpireAt != plannedExpire {
+			t.Fatalf("пользователь после сбоя уведомления: %+v", u)
+		}
+
+		fm.kbFail = false
+		a.recoverGiftAttempts(ctx)
+		if u, _ := fs.GetUser(ctx, uid); u == nil || u.SubExpireAt != plannedExpire {
+			t.Fatalf("повтор после сбоя уведомления изменил срок: %+v", u)
+		}
+		if attempts, writes, users, _ := panel.snapshot(); attempts != 0 || writes != 0 || users != 1 {
+			t.Fatalf("фоновая сверка записала в панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+		}
+		if strings.Contains(logs.String(), code) {
+			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+		}
+	})
+}

@@ -930,13 +930,6 @@ func TestGiftActivate_UncertainOutcomeStaysChecking(t *testing.T) {
 		t.Fatalf("неясный исход выдал Доступ/срок: %+v", u)
 	}
 
-	// Проверка статуса не выдаёт второй подписки.
-	status := pressGiftButtonFor(t, a, fm, uid, "Проверить статус")
-	requireGiftScreenText(t, status, "Проверяем активацию", "Ответ задерживается. Проверьте статус через пару минут.")
-	if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
-		t.Fatalf("проверка статуса изменила панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
-	}
-
 	// Повторное подтверждение победителя — снова только ожидание, без записи.
 	beforeTexts := len(fm.texts)
 	a.handleCallback(ctx, cb(uid, cbGift+":confirm:"+code))
@@ -966,6 +959,24 @@ func TestGiftActivate_UncertainOutcomeStaysChecking(t *testing.T) {
 	}
 	if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
 		t.Fatalf("чужой запрос при сверке изменил панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+	}
+
+	// Проверка статуса сверяет попытку с панелью и восстанавливает успех без
+	// второй записи и без удвоения срока.
+	status := pressGiftButtonFor(t, a, fm, uid, "Проверить статус")
+	requireGiftScreenText(t, status,
+		"Уточняем статус…",
+		"✅ Подарок активирован",
+		"Подписка до "+formatGiftTestDeadline(time.Date(2027, 1, 14, 15, 0, 0, 0, time.UTC)),
+	)
+	if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
+		t.Fatalf("проверка статуса изменила панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+	}
+	if inv, _ := fs.GetInvite(ctx, code); inv == nil || inv.GiftState != model.GiftStateActivated || inv.GiftRecipient != uid {
+		t.Fatalf("проверка статуса не восстановила подарок: %+v", inv)
+	}
+	if u, _ := fs.GetUser(ctx, uid); u == nil || !u.Whitelisted || u.SubExpireAt != "2027-01-14T15:00:00Z" {
+		t.Fatalf("проверка статуса не восстановила Доступ/срок: %+v", u)
 	}
 	if strings.Contains(logs.String(), code) {
 		t.Fatalf("код подарка попал в лог:\n%s", logs.String())
