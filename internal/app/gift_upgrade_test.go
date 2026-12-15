@@ -529,3 +529,80 @@ func (a *App) userExpireForTest(t *testing.T, uid int64) string {
 	}
 	return u.SubExpireAt
 }
+
+// Трафиковые тарифы не получают условий сохранения подарка, валюта тарифа
+// управляет доступностью оплаты с баланса, а английские подписи и склонения
+// не смешиваются с русскими.
+func TestGiftUpgrade_TrafficPlanForeignCurrencyAndEN(t *testing.T) {
+	panel := newGiftActivationPanel()
+	a, _, fs, _ := giftUpgradeTestApp(t, panel)
+	ctx := context.Background()
+	const uid = int64(1000007031)
+	activateGiftUpgradeAccount(t, a, fs, panel, uid, "giftupgtexts", 0)
+	for _, p := range []*model.Plan{
+		{
+			Code: "foreign", Name: "Foreign", Enabled: true, Availability: model.PlanAvailAll,
+			Currency: "$", Strategy: "NO_RESET", TrafficGB: 100, DeviceLimit: 3,
+			IntSquads: []string{acUsersSquadUUID},
+			Durations: []model.PlanDuration{{Months: 1, Base: "5"}},
+		},
+		{
+			Code: "packplan", Name: "Pack", Kind: model.PlanKindTraffic,
+			Enabled: true, Availability: model.PlanAvailAll, Currency: "₽",
+			TrafficGB: 100, DeviceLimit: 3, IntSquads: []string{acUsersSquadUUID},
+			Traffic: &model.PlanTraffic{Price: "300"},
+		},
+	} {
+		if err := fs.SavePlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dto := a.MiniPlans(ctx, uid)
+	for _, p := range dto.Plans {
+		for _, d := range p.Durations {
+			if p.Code == "foreign" && d.BalanceOK {
+				t.Fatalf("тариф в чужой валюте разрешил оплату с баланса: %+v", d)
+			}
+			if p.Code == "personal" && !d.BalanceOK {
+				t.Fatalf("«Личный» в рублях запретил оплату с баланса: %+v", d)
+			}
+			if p.Code == "personal" && d.GiftTerms == "" {
+				t.Fatalf("«Личный» во время подарка без условий сохранения: %+v", d)
+			}
+		}
+	}
+	if len(dto.Traffic) == 0 {
+		t.Fatalf("трафиковый тариф не попал в витрину: %+v", dto)
+	}
+	for _, p := range dto.Traffic {
+		for _, d := range p.Durations {
+			if d.GiftTerms != "" || d.GiftFinalDate != "" || d.GiftFinalExpireAt != "" {
+				t.Fatalf("трафиковый тариф получил условия подарка: %+v", d)
+			}
+		}
+	}
+
+	expire, _ := time.Parse(time.RFC3339, acGiftUpgradeExpire)
+	final, _ := time.Parse(time.RFC3339, acGiftUpgradeFinal)
+	terms := giftUpgradeTerms{
+		Quote:     giftUpgradeQuote{Active: true, RemainingDays: 28, ExpireAt: expire, FinalExpireAt: final},
+		PlanName:  "Personal",
+		TrafficGB: 256,
+		Devices:   1,
+		PriceK:    25000,
+	}
+	en := a.giftConfirmText("en", terms, 1, 70000)
+	requireTexts(t, en, "EN confirm",
+		"Plan:", "Duration:", "Valid until:", "Amount:", "Balance: 700 ₽",
+		"256 GB of new traffic · up to 1 device",
+	)
+	if got := giftUpgradePlanLine("en", 256, 2); got != "256 GB · 2 devices" {
+		t.Fatalf("EN строка тарифа: %q", got)
+	}
+	if got := giftUpgradeNewTrafficLine("ru", 256, 0); got != "256 ГБ нового трафика" {
+		t.Fatalf("строка без устройств: %q", got)
+	}
+	if got := giftUpgradeNewTrafficLine("ru", 256, 1); got != "256 ГБ нового трафика · до 1 устройства" {
+		t.Fatalf("строка с одним устройством: %q", got)
+	}
+}

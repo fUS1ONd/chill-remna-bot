@@ -99,15 +99,23 @@ func i18nBuyNoPlansFallback(lang string) string {
 }
 
 func (a *App) giftConfirmText(lang string, t giftUpgradeTerms, months int, balanceK int64) string {
+	planLabel, periodLabel, untilLabel, payLabel, balanceLabel := "Тариф", "Срок", "Действует до", "К оплате", "На балансе"
+	if lang == model.LangEN {
+		planLabel, periodLabel, untilLabel, payLabel, balanceLabel = "Plan", "Duration", "Valid until", "Amount", "Balance"
+	}
 	var b strings.Builder
 	b.WriteString("<b>" + giftUpgradeConfirmTitle(lang) + "</b>\n\n")
-	b.WriteString("Тариф: «" + html.EscapeString(t.PlanName) + "»\n")
-	b.WriteString("Срок: " + giftMonthsPhrase(lang, months) + "\n")
-	b.WriteString("Действует до: " + formatGiftUpgradeDate(t.Quote.FinalExpireAt, lang) + "\n")
-	b.WriteString("К оплате: " + kopecksToRub(t.PriceK) + " ₽\n\n")
+	b.WriteString(planLabel + ": «" + html.EscapeString(t.PlanName) + "»\n")
+	b.WriteString(periodLabel + ": " + giftMonthsPhrase(lang, months) + "\n")
+	b.WriteString(untilLabel + ": " + formatGiftUpgradeDate(t.Quote.FinalExpireAt, lang) + "\n")
+	b.WriteString(payLabel + ": " + kopecksToRub(t.PriceK) + " ₽\n\n")
 	b.WriteString(html.EscapeString(giftUpgradeKeepTerms(lang, t.Quote.RemainingDays, months)) + "\n\n")
 	b.WriteString(html.EscapeString(giftUpgradeNewTrafficLine(lang, t.TrafficGB, t.Devices)) + "\n")
-	b.WriteString(fmt.Sprintf("На балансе %s ₽", kopecksToRub(balanceK)))
+	if lang == model.LangEN {
+		b.WriteString(fmt.Sprintf("%s: %s ₽", balanceLabel, kopecksToRub(balanceK)))
+	} else {
+		b.WriteString(fmt.Sprintf("%s %s ₽", balanceLabel, kopecksToRub(balanceK)))
+	}
 	return b.String()
 }
 

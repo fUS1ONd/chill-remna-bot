@@ -357,9 +357,10 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 			// Зачёт остатка при смене тарифа — та же математика, что
 			// применит финализация (см. plans_switch.go).
 			SwitchDays: switchCredit(pc.oldSnap, pc.oldExpire, a.planSnapshotOf(p, d, d.Months)),
+			BalanceOK:  a.saleGridCurrency(&sale{Plan: p, D: d, Months: d.Months}),
 		})
 		last := &pd.Durations[len(pd.Durations)-1]
-		if pc.gift.Active {
+		if pc.gift.Active && !p.IsTraffic() {
 			final := pc.gift.ExpireAt.AddDate(0, d.Months, 0)
 			last.GiftFinalExpireAt = final.Format(time.RFC3339)
 			last.GiftFinalDate = formatGiftUpgradeDate(final, lang)

@@ -760,6 +760,7 @@ function giftStorefrontHTML(){
   var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('gift_choose'))+'</div>'+
     '<div class="hint">'+esc(terms)+'</div><div class="hint">'+esc(T('gift_note'))+'</div><div class="plans-grid">';
   STATE.plans.forEach(function(p){
+    if(isTraffic(p))return;
     var ds=p.durations||[];if(!ds.length)return;
     var d=ds[0];for(var i=0;i<ds.length;i++)if(ds[i].preferred){d=ds[i];break;}
     h+='<button class="plan" onclick="go(\'plan\',{code:\''+jsq(p.code)+'\'})"><div class="pt"><span class="pn">'+esc(planTitle(p))+'</span><span class="pp">'+esc(price(d))+'</span></div>'+
@@ -930,7 +931,7 @@ SCREENS.plan=function(a){
   var top=STATE.plans.length>1?'<button class="back keep" onclick="toPlans()">'+IC.left+esc(T('other_plans'))+'</button>':backBtn();
   var h=top+'<div style="margin-top:8px"><div class="h1">'+esc(planTitle(p))+'</div>'+(p.description?'<div class="hint">'+esc(p.description)+'</div>':'')+'</div>';
   if(p.own&&a.renew&&STATE.menu.renew_note)h+='<div class="note">'+esc(STATE.menu.renew_note)+'</div>';
-  if(STATE.gift&&STATE.gift.active)h+='<div class="note"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(d))+'</div><div class="hint">'+esc(T('gift_note'))+'</div></div>';
+  if(STATE.gift&&STATE.gift.active&&!isTraffic(p))h+='<div class="note"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(d))+'</div><div class="hint">'+esc(T('gift_note'))+'</div></div>';
   var hHead=h;h='';
   h+='<div class="sect">'+esc(T(isTraffic(p)?'price_lbl':'period'))+'</div>';
   ds.forEach(function(x){
@@ -1009,7 +1010,7 @@ function giftConfirmScreen(a,p,d){
     '<div class="hint">'+esc(terms)+'</div>'+
     '<div class="hint" style="color:var(--text)">'+esc(giftNewLine(d))+'</div>'+
     '<div class="hint">'+esc(T('gift_balance',rub(bal)))+'</div>'+
-    '<button class="btn" style="margin-top:12px" onclick="pay(\''+jsq(a.code)+'\','+a.months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">'+esc(T('gift_pay',price(d)))+'</button></div>';
+    (d.balance_ok!==false?'<button class="btn" style="margin-top:12px" onclick="pay(\''+jsq(a.code)+'\','+a.months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">'+esc(T('gift_pay',price(d)))+'</button>':'')+'</div>';
   var ms=methods(p,d).filter(function(m){return m!=='balance';});
   if(ms.length){
     h+='<div class="sect">'+esc(T('pay_with'))+'</div><div class="list">';
@@ -1019,6 +1020,7 @@ function giftConfirmScreen(a,p,d){
     });
     h+='</div>';
   }
+  if(STATE.menu&&STATE.menu.legal_on_pay&&legalDocs().length)h+='<div class="hint">'+esc(T('legal_pay'))+' '+legalLinks()+'.</div>';
   h+='<button class="btn ghost" style="margin-top:12px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button>';
   view(h);
 }
@@ -1044,9 +1046,10 @@ function giftResultScreen(kind,u,code,months){
       '<button class="btn" style="margin-top:12px" onclick="giftRetryCheckout(\''+jsq(code)+'\','+months+')">'+esc(T('gift_retry'))+'</button>'+
       '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
   }
-  return backBtn()+h;
+  if(kind==='ok'){STATE.gift=null;view(h);return;}
+  view(backBtn()+h);
 }
-function giftRetryCheckout(code,months){go('checkout',{code:code,months:months});}
+function giftRetryCheckout(code,months){go('checkout',{code:code,months:months},{replace:true});}
 /* Браузер пускает новую вкладку только прямо в обработчике нажатия: после
    ожидания ответа сервера (счёт создаётся не мгновенно) window.open уже
    блокируется. Поэтому в кабинете вкладка открывается сразу по нажатию, а
@@ -1074,7 +1077,12 @@ async function pay(code,months,method,el,shown,pack){
       if(r.upgrade.ok){haptic('ok');giftResultScreen('ok',r.upgrade,code,months);}
       else if(r.upgrade.insufficient){haptic('err');giftResultScreen('short',r.upgrade,code,months);}
       else if(r.upgrade.failed){haptic('err');giftResultScreen('failed',r.upgrade,code,months);}
-      else{toast(r.error||T('pay_fail'),'err');}
+      else{toast(r.error||T('pay_fail'),'err');giftRetryCheckout(code,months);}
+      return;
+    }
+    if(giftBal){
+      toast(r.error||T('pay_fail'),'err');
+      giftRetryCheckout(code,months);
       return;
     }
     if(r.ok&&r.pay_url&&payTabGo(tab,r.pay_url)){tab=null;guardOn();go('wait',{url:r.pay_url,since:r.issued_at});return;}
@@ -1089,7 +1097,7 @@ async function pay(code,months,method,el,shown,pack){
     if(r.redirect){toast(r.message||T('pay_fail'));return;}
     toast(r.error||T('pay_fail'),'err');
     if(r.error&&/цен|price/i.test(r.error))refresh().then(rerender,function(){});
-  }catch(e){toast(e.message||T('error'),'err');}
+  }catch(e){if(giftBal){toast(e.message||T('error'),'err');giftRetryCheckout(code,months);}else{toast(e.message||T('error'),'err');}}
   finally{payTabDrop(tab);busy(el,false);}
 }
 

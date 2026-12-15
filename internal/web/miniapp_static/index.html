@@ -894,6 +894,7 @@ function renderGiftStorefront(){
     '<div class="hint">'+esc(terms)+'</div><div class="hint">После оплаты вы получите полный пакет трафика.</div>'+
     '<div class="pgrid">';
   STATE.plans.forEach(function(p){
+    if(isTraffic(p))return;
     var ds=p.durations||[];if(!ds.length)return;
     var d=ds[0];for(var i=0;i<ds.length;i++)if(ds[i].preferred){d=ds[i];break;}
     h+='<div class="pcard'+(p.own?' own':'')+'" onclick="openPlan(\''+jsq(p.code)+'\')">'+
@@ -1049,7 +1050,7 @@ function openPlan(code,renew){
     '<div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Тариф</span>'+IC.bolt+'</div>'+
     '<div class="title">'+esc(planTitle(p))+'</div>'+
     (p.description?'<div class="hint" style="margin-top:4px">'+esc(p.description)+'</div>':'')+'</div>';
-  if(STATE.gift&&STATE.gift.active){
+  if(STATE.gift&&STATE.gift.active&&!isTraffic(p)){
     var gd=(p.durations||[])[0];
     h+='<div class="card"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(gd))+'</div><div class="hint">После оплаты вы получите полный пакет трафика.</div></div>';
   }
@@ -1175,7 +1176,7 @@ function renderGiftConfirm(code,months,p,d){
     '<div class="hint" style="margin-top:10px">'+esc(terms)+'</div>'+
     '<div class="hint" style="color:var(--text)">'+esc(giftNewLine(d))+'</div>'+
     '<div class="hint">На балансе '+esc(rub(bal))+' ₽</div>'+
-    '<button class="btn" style="margin-top:14px" onclick="pay(\''+jsq(code)+'\','+months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">Оплатить с баланса · '+esc(priceLab(d))+'</button></div>';
+    (d.balance_ok!==false?'<button class="btn" style="margin-top:14px" onclick="pay(\''+jsq(code)+'\','+months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">Оплатить с баланса · '+esc(priceLab(d))+'</button>':'')+'</div>';
   var methods=payMethods(p,d).filter(function(m){return m!=='balance';});
   if(methods.length){
     h+='<div class="sec-title">Способ оплаты</div>';
@@ -1187,13 +1188,17 @@ function renderGiftConfirm(code,months,p,d){
     });
     if(DESK)h+='</div>';
   }
-  if(STATE.menu&&STATE.menu.legal_on_pay&&legalDocs().length)h+='<div class="hint" style="margin-top:12px">Оплачивая, вы принимаете '+legalLinks()+'.</div>';
+  if(STATE.menu&&STATE.menu.legal_on_pay&&legalDocs().length){
+    STATE.legalBack=function(){buyPlan(code,months);};
+    h+='<div class="hint" style="margin-top:12px">Оплачивая, вы принимаете '+legalLinks()+'.</div>';
+  }
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="openPlans()">← Назад к тарифам</button></div>';
   view(h,openPlans);
 }
 function renderGiftResult(kind,u,code,months){
   var h='<div class="stagger"><div class="card center" style="margin-top:18px">';
   if(kind==='ok'){
+    STATE.gift=null;
     var days=u.gift_days||0;
     h+='<div class="title">✅ Тариф подключён</div>'+
       '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">«'+esc(u.plan_name)+'» действует до '+esc(u.final_date)+'.</div>'+
@@ -1204,7 +1209,7 @@ function renderGiftResult(kind,u,code,months){
     h+='<div class="title">Не хватает '+esc(rub(u.shortfall_kopecks))+' ₽</div>'+
       '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">На балансе '+esc(rub(u.balance_kopecks))+' ₽. Тариф «'+esc(u.plan_name)+'» стоит '+esc(rub(u.cost_kopecks))+' ₽.</div>'+
       '<div class="hint">Пополнение само по себе не подключает тариф.</div>'+
-      '<button class="btn" style="margin-top:14px" onclick="openMore()">Пополнить баланс</button>'+
+      (topupOn()?'<button class="btn" style="margin-top:14px" onclick="openMore()">Пополнить баланс</button>':'')+
       '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">Назад к тарифам</button></div></div>';
   }else{
     h+='<div class="title">Оплата не прошла</div>'+
@@ -1319,7 +1324,12 @@ async function pay(plan,months,method,el,shownPrice,pack){
       if(r.upgrade.ok){haptic('ok');renderGiftResult('ok',r.upgrade,plan,months);}
       else if(r.upgrade.insufficient){haptic('err');renderGiftResult('short',r.upgrade,plan,months);}
       else if(r.upgrade.failed){haptic('err');renderGiftResult('failed',r.upgrade,plan,months);}
-      else{toast(r.error||'Не удалось оплатить','err');}
+      else{toast(r.error||'Не удалось оплатить','err');giftRetryCheckout(plan,months);}
+      return;
+    }
+    if(giftBal){
+      toast(r.error||'Не удалось оплатить','err');
+      giftRetryCheckout(plan,months);
       return;
     }
     if(r.ok&&r.pay_url&&payTabGo(tab,r.pay_url)){tab=null;openWait(r.pay_url,r.issued_at);return;}
@@ -1334,7 +1344,7 @@ async function pay(plan,months,method,el,shownPrice,pack){
     }
     if(r.redirect){toast(r.message||'Этот способ оплаты доступен в боте','ok');if(tg&&tg.close)setTimeout(function(){try{tg.close();}catch(e){}},2200);return;}
     haptic('err');toast(r.error||'Не удалось оплатить','err');
-  }catch(e){haptic('err');toast('Ошибка: '+e.message,'err');}
+  }catch(e){haptic('err');toast('Ошибка: '+e.message,'err');if(giftBal)giftRetryCheckout(plan,months);}
   finally{payTabDrop(tab);busy(el,false);}
 }
 

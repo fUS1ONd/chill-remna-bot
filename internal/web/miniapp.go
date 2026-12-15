@@ -604,6 +604,9 @@ type MiniDurationDTO struct {
 	GiftFinalExpireAt string `json:"gift_final_expire_at,omitempty"`
 	GiftFinalDate     string `json:"gift_final_date,omitempty"`
 	GiftTerms         string `json:"gift_terms,omitempty"`
+	// BalanceOK — тариф доступен для оплаты с баланса (валюта тарифа
+	// совпадает с валютой сетки); фронт прячет кнопку иначе.
+	BalanceOK bool `json:"balance_ok"`
 }
 
 type MiniTrafficDTO struct {

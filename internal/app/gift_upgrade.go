@@ -62,6 +62,9 @@ func giftMonthsPhrase(lang string, months int) string {
 }
 
 func giftDevicesPhrase(lang string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if lang == model.LangEN {
 		if n == 1 {
 			return "1 device"
@@ -230,29 +233,59 @@ func giftUpgradeConfirmTitle(lang string) string {
 }
 
 func giftUpgradeNewTrafficLine(lang string, gb, devices int) string {
-	tr := fmt.Sprintf("%d GB", gb)
+	up := giftUpgradeUpToDevices(lang, devices)
+	if lang == model.LangEN {
+		tr := fmt.Sprintf("%d GB", gb)
+		if gb <= 0 {
+			tr = "Unlimited"
+		}
+		line := tr + " of new traffic"
+		if up != "" {
+			line += " · " + up
+		}
+		return line
+	}
 	if gb <= 0 {
-		tr = "Unlimited"
+		line := "Безлимитный трафик"
+		if up != "" {
+			line += " · " + up
+		}
+		return line
+	}
+	line := fmt.Sprintf("%d ГБ нового трафика", gb)
+	if up != "" {
+		line += " · " + up
+	}
+	return line
+}
+
+func giftUpgradeUpToDevices(lang string, n int) string {
+	if n <= 0 {
+		return ""
 	}
 	if lang == model.LangEN {
-		return fmt.Sprintf("%s of new traffic · up to %s", tr, giftDevicesPhrase(lang, devices))
+		return "up to " + giftDevicesPhrase(lang, n)
 	}
-	if gb <= 0 {
-		tr = "безлимитный трафик"
-	} else {
-		tr = fmt.Sprintf("%d ГБ", gb)
+	if n%100 != 11 && n%10 == 1 {
+		return fmt.Sprintf("до %d устройства", n)
 	}
-	return fmt.Sprintf("%s нового трафика · до %d устройств", tr, devices)
+	return fmt.Sprintf("до %d устройств", n)
 }
 
 func giftUpgradePlanLine(lang string, gb, devices int) string {
 	tr := fmt.Sprintf("%d ГБ", gb)
+	if lang == model.LangEN {
+		tr = fmt.Sprintf("%d GB", gb)
+	}
 	if gb <= 0 {
 		if lang == model.LangEN {
 			tr = "Unlimited"
 		} else {
 			tr = "Безлимит"
 		}
+	}
+	if devices <= 0 {
+		return tr
 	}
 	return tr + " · " + giftDevicesPhrase(lang, devices)
 }
