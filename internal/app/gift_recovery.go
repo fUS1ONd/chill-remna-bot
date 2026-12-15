@@ -410,7 +410,7 @@ func (a *App) showGiftByCode(ctx context.Context, chatID int64, code string) {
 func (a *App) sendGiftCurrentScreen(ctx context.Context, chatID int64, code string, inv *model.Invite) {
 	deadline := formatGiftDeadline(inv.ExpiresAt)
 	status := a.giftDisplayStatus(ctx, inv)
-	if status == model.GiftStatusActivated && inv.GiftRecipient == chatID {
+	if status == model.GiftStatusActivated && a.giftOwnerMatches(ctx, chatID, inv.GiftRecipient) {
 		a.sendGiftRepeatScreen(ctx, chatID, a.giftActivatedExpire(ctx, code, inv))
 		return
 	}

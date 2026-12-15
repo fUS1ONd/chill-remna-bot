@@ -505,6 +505,12 @@ type MiniSubDTO struct {
 	// PlanTitle — тариф текущей подписки (на триале — «Пробный период»);
 	// пусто — тариф неизвестен, фронт строку не показывает.
 	PlanTitle string `json:"plan_title,omitempty"`
+	// Gift — активная подарочная подписка: фронт показывает её согласованные
+	// с образцом срок, остаток трафика, устройства и подключение.
+	Gift bool `json:"gift,omitempty"`
+	// GiftUntil — срок подарочной подписки по Москве, как в образце:
+	// «14 января 2027, 18:00 МСК».
+	GiftUntil string `json:"gift_until,omitempty"`
 	// TrafficUsed/TrafficLimit — трафик текущего периода в байтах (лимит 0 —
 	// безлимит); TrafficOK — сервер их прислал.
 	TrafficOK    bool  `json:"traffic_ok"`

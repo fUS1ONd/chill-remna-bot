@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -14,7 +15,16 @@ import (
 	"time"
 
 	"remnabot/internal/model"
+	"remnabot/internal/storage"
 )
+
+// giftBindFailMoveStore — настоящее хранилище, у которого падает только
+// перенос аккаунта: проверяем откат панели после записи.
+type giftBindFailMoveStore struct{ storage.Storage }
+
+func (giftBindFailMoveStore) MoveAccount(context.Context, int64, int64) error {
+	return errors.New("move failed")
+}
 
 // telegramWidgetSign подписывает данные виджета Telegram тем же способом, что
 // и настоящий Telegram: secret=SHA256(botToken), hash=HMAC-SHA256(secret,
@@ -164,8 +174,11 @@ func TestGiftBind_WebGiftThenTelegramBindMockup(t *testing.T) {
 		t.Fatalf("прежний почтовый аккаунт остался в базе: %+v", old)
 	}
 	wu, _ := st.GetWebUserByEmail(ctx, email)
-	if wu == nil || wu.TgID != boundTG || wu.PrevTgID != idBefore || wu.VerifiedAt == "" {
+	if wu == nil || wu.TgID != boundTG || wu.VerifiedAt == "" {
 		t.Fatalf("вход по почте после привязки: %+v", wu)
+	}
+	if prevID, err := st.WebUserByPrevID(ctx, idBefore); err != nil || prevID != boundTG {
+		t.Fatalf("прежний номер не ведёт на привязанный аккаунт: id=%d err=%v", prevID, err)
 	}
 	inv, err := st.GetInvite(ctx, code)
 	if err != nil || inv == nil || inv.GiftState != model.GiftStateActivated ||
@@ -415,4 +428,61 @@ func TestGiftBind_RefusalKeepsSubscription(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("сбой переноса после записи в панели", func(t *testing.T) {
+		a, _, st, panel, mail, logs := giftWebActivateSetup(t)
+		const code = "bindgiftmovefail"
+		const email = "movefail@example.com"
+		giftWebActivateCreate(t, st, code)
+		base := startGiftWebServer(t, a, a.log)
+		token := giftWebActivateRegister(t, base, email, code)
+		giftWebActivateVerify(t, a, mail, base, email)
+		if resp := giftWebActivateHTTP(t, base, token, code); resp["outcome"] != GiftOutcomeActivated {
+			t.Fatalf("активация до привязки: %v", resp)
+		}
+		id := mustWebID(t, st, email)
+		username := fmt.Sprintf("tg_%d", id)
+		panel.setUsage(username, 43<<30, 1)
+		before := giftBindPanelState(t, panel, username)
+
+		const target = int64(1000001301)
+		a.store = giftBindFailMoveStore{Storage: st}
+		if status := giftBindHTTPStatus(t, base, token, target); status != http.StatusBadRequest {
+			t.Fatalf("сбой переноса вернул HTTP %d", status)
+		}
+		if old, _ := st.GetUser(context.Background(), id); old == nil {
+			t.Fatal("сбой переноса потерял почтовый аккаунт")
+		}
+		if got, _ := st.GetUser(context.Background(), target); got != nil {
+			t.Fatalf("сбой переноса завёл Telegram-аккаунт: %+v", got)
+		}
+		after := giftBindPanelState(t, panel, username)
+		if after.TelegramID != before.TelegramID ||
+			after.ExpireAt != before.ExpireAt ||
+			after.TrafficUsed != before.TrafficUsed ||
+			after.Devices != before.Devices ||
+			strings.Join(after.Squads, ",") != strings.Join(before.Squads, ",") {
+			t.Fatalf("откат панели не восстановил подписку: было %+v, стало %+v", before, after)
+		}
+		// Исходная подписка доступна владельцу после отменённой привязки.
+		_, sub := giftHTTPJSON(t, http.MethodGet, base+"/api/miniapp/subscription", token, "", http.StatusOK)
+		if sub["active"] != true || sub["sub_url"] != "https://sub.example/"+username ||
+			numberInt64(sub["traffic_used"]) != 43<<30 {
+			t.Fatalf("подписка после сбоя переноса: %v", sub)
+		}
+		// После восстановления хранилища привязка проходит.
+		a.store = st
+		bound := giftBindHTTP(t, base, token, target)
+		newToken, _ := bound["token"].(string)
+		if newToken == "" {
+			t.Fatalf("привязка после сбоя не дала пропуск: %v", bound)
+		}
+		_, subAfter := giftHTTPJSON(t, http.MethodGet, base+"/api/miniapp/subscription", newToken, "", http.StatusOK)
+		if subAfter["active"] != true || subAfter["sub_url"] != "https://sub.example/"+username {
+			t.Fatalf("подписка после восстановления: %v", subAfter)
+		}
+		if strings.Contains(logs.String(), code) {
+			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
+		}
+	})
 }

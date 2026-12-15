@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"time"
 
 	"remnabot/internal/i18n"
 	"remnabot/internal/model"
@@ -108,6 +109,7 @@ func (a *App) CabinetBindTelegram(ctx context.Context, tgID, newTgID int64) (int
 
 	panel := a.panelClient()
 	var ref *remnawave.UserRef
+	var prevPanelTG int64
 	if panel != nil {
 		// Занятость в панели проверяется ДО переноса и по обоим признакам,
 		// которыми бот опознаёт свои учётки: telegramId и имя.
@@ -123,11 +125,16 @@ func (a *App) CabinetBindTelegram(ctx context.Context, tgID, newTgID int64) (int
 			return 0, errBindPanel
 		}
 		if mine != nil {
+			prevPanelTG = mine.TelegramID
 			// Ошибка проставления telegramId — отказ до всякой правки базы:
 			// перенести аккаунт и оставить подписку на старом имени значит
 			// потерять её для бота целиком.
 			if err := panel.LinkTelegramID(ctx, mine.Ref, newTgID, false); err != nil {
 				a.log.Warn("привязка Telegram: панель не приняла telegramId", "err", err)
+				// Ответ мог потеряться уже после записи: возвращаем прежний
+				// telegramId, чтобы подписка не осталась привязанной к чужому
+				// Telegram без переноса аккаунта в базе.
+				a.rollbackBindPanel(ctx, panel, mine.Ref, prevPanelTG, newTgID)
 				return 0, errBindPanel
 			}
 			r := mine.Ref
@@ -142,11 +149,7 @@ func (a *App) CabinetBindTelegram(ctx context.Context, tgID, newTgID int64) (int
 		// первый же вход этого Telegram в бота подцепил бы чужую подписку
 		// самостоятельной сверкой с панелью.
 		if ref != nil && panel != nil {
-			if cerr := panel.LinkTelegramID(ctx, *ref, 0, false); cerr != nil {
-				a.log.Error("привязка Telegram: откат telegramId не удался — учётка в панели помечена чужим Telegram",
-					"panel_ref", ref.Key(), "err", cerr)
-				a.notifyAdminBindRollback(ctx, ref.Key(), newTgID)
-			}
+			a.rollbackBindPanel(ctx, panel, *ref, prevPanelTG, newTgID)
 		}
 		return 0, errors.New("не удалось привязать Telegram, попробуйте позже")
 	}
@@ -179,6 +182,23 @@ func (a *App) CabinetBindTelegram(ctx context.Context, tgID, newTgID int64) (int
 	a.bumpEpoch(ctx, newTgID)
 	a.log.Info("кабинет: Telegram привязан", "tg_id", newTgID)
 	return newTgID, nil
+}
+
+// rollbackBindPanel возвращает учётке в панели прежний telegramId. Запрос
+// идёт на отмену-устойчивом контексте: пользователь мог закрыть вкладку или
+// отменить запрос ровно между записью в панель и переносом аккаунта, а
+// оставлять подписку помеченной чужим Telegram нельзя.
+func (a *App) rollbackBindPanel(ctx context.Context, panel *remnawave.Client, ref remnawave.UserRef, prevTG, newTG int64) {
+	if panel == nil || ref.Empty() {
+		return
+	}
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := panel.LinkTelegramID(rbCtx, ref, prevTG, false); err != nil {
+		a.log.Error("привязка Telegram: откат telegramId не удался — учётка в панели помечена чужим Telegram",
+			"panel_ref", ref.Key(), "err", err)
+		a.notifyAdminBindRollback(rbCtx, ref.Key(), newTG)
+	}
 }
 
 // CabinetBindName записывает имя и @username из подписи виджета входа: без них

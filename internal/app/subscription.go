@@ -10,6 +10,28 @@ import (
 	"remnabot/internal/remnawave"
 )
 
+// isGiftSubscriptionUser сообщает, что у пользователя действует подарочная
+// подписка (до первой платной покупки вид подписки — gift).
+func (a *App) isGiftSubscriptionUser(ctx context.Context, tgID int64) bool {
+	if a.store == nil {
+		return false
+	}
+	u, err := a.store.GetUser(ctx, tgID)
+	return err == nil && u != nil && u.NotifyKind == "gift"
+}
+
+// giftTrafficLine — остаток трафика подарочной подписки в словах образца 11.
+func giftTrafficLine(lang string, s remnawave.SubSnapshot) string {
+	if s.TrafficLimit <= 0 {
+		return trafficLine(lang, s)
+	}
+	left := s.TrafficLimit - s.TrafficUsed
+	if left < 0 {
+		left = 0
+	}
+	return "\n\n" + i18n.T(lang, "sub.gift_traffic", formatGB(left), formatGB(s.TrafficLimit))
+}
+
 func (a *App) subActiveText(ctx context.Context, chatID int64, link, expireAt string) string {
 	lang := a.lang(chatID)
 	if a.legacyPerpetual(ctx, chatID, expireAt) {

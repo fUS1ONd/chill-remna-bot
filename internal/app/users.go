@@ -1215,7 +1215,8 @@ func (a *App) showMySubs(ctx context.Context, chatID int64) {
 	if buyTraffic != nil {
 		rows = append([][]models.InlineKeyboardButton{buyTraffic}, rows...)
 	}
-	devLine, devList := a.devicesLine(ctx, chatID, panel)
+	gift := a.isGiftSubscriptionUser(ctx, chatID)
+	devLine, devList := a.devicesLineFor(ctx, chatID, panel, gift)
 	if devList {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "dev.btn_list"), "dev:list")})
 	}
@@ -1224,13 +1225,26 @@ func (a *App) showMySubs(ctx context.Context, chatID int64) {
 		rows = append(rows, row)
 	}
 	rows = append(rows, home)
-	tl := trafficLine(lang, snap)
-	if remnawave.IsEternal(expireAt) && snap.TrafficLimit > 0 && tl != "" && a.onTrafficPlan(ctx, chatID) {
-		if r := i18n.T(lang, "sub.traffic_noreset"); r != "" {
-			tl += "\n" + r
+	var text string
+	if gift {
+		// Подарочная подписка: тот же срок и остаток, что в образце 11.
+		text = i18n.T(lang, "sub.gift_title") + "\n\n"
+		if until := formatGiftDeadline(expireAt); until != "" {
+			text += i18n.T(lang, "sub.gift_until", until) + "\n\n"
 		}
+		text += a.subActiveText(ctx, chatID, url, expireAt)
+		text += giftTrafficLine(lang, snap)
+		text += devLine
+		text += "\n\n" + i18n.T(lang, "sub.gift_nowl")
+	} else {
+		tl := trafficLine(lang, snap)
+		if remnawave.IsEternal(expireAt) && snap.TrafficLimit > 0 && tl != "" && a.onTrafficPlan(ctx, chatID) {
+			if r := i18n.T(lang, "sub.traffic_noreset"); r != "" {
+				tl += "\n" + r
+			}
+		}
+		text = a.subActiveText(ctx, chatID, url, expireAt) + a.planLine(ctx, lang, chatID) + tl + devLine + a.addSubLine(ctx, chatID)
 	}
-	text := a.subActiveText(ctx, chatID, url, expireAt) + a.planLine(ctx, lang, chatID) + tl + devLine + a.addSubLine(ctx, chatID)
 	a.sendKBSection(ctx, chatID, assets.SectionMySubscription, text, rows)
 }
 
@@ -1305,6 +1319,12 @@ func trafficLine(lang string, s remnawave.SubSnapshot) string {
 // экран подписки решает, рисовать ли кнопку. Считается из того же ответа
 // панели, что и счётчик, — второй запрос ради кнопки не нужен.
 func (a *App) devicesLine(ctx context.Context, chatID int64, panel *remnawave.Client) (line string, hasList bool) {
+	return a.devicesLineFor(ctx, chatID, panel, false)
+}
+
+// devicesLineFor — та же строка устройств; для подарочной подписки она
+// печатается словами образца 11 («Подключено устройств — 1 из 2»).
+func (a *App) devicesLineFor(ctx context.Context, chatID int64, panel *remnawave.Client, gift bool) (line string, hasList bool) {
 	if panel == nil {
 		return "", false
 	}
@@ -1314,11 +1334,19 @@ func (a *App) devicesLine(ctx context.Context, chatID int64, panel *remnawave.Cl
 	}
 	info = a.withHwidDefault(ctx, info)
 	lang := a.lang(chatID)
-	val := strconv.Itoa(info.Used)
-	if info.HasLimit {
-		val += " / " + strconv.Itoa(info.Limit)
+	if gift {
+		val := strconv.Itoa(info.Used)
+		if info.HasLimit {
+			val += " из " + strconv.Itoa(info.Limit)
+		}
+		line = "\n\n" + i18n.T(lang, "sub.gift_devices", val)
+	} else {
+		val := strconv.Itoa(info.Used)
+		if info.HasLimit {
+			val += " / " + strconv.Itoa(info.Limit)
+		}
+		line = "\n\n" + i18n.T(lang, "sub.devices", val)
 	}
-	line = "\n\n" + i18n.T(lang, "sub.devices", val)
 	if !a.devicesConfig().Show() || len(info.List) == 0 {
 		return line, false
 	}

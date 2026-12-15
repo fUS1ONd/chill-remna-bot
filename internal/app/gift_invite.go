@@ -391,7 +391,7 @@ func (a *App) sendGiftEligibilityScreen(ctx context.Context, chatID int64, res G
 	case model.GiftStatusChecking:
 		a.sendGiftScreen(ctx, chatID, model.GiftStatusChecking, code, res.Deadline)
 	case model.GiftStatusActivated:
-		if res.Recipient == chatID && chatID != 0 && a.store != nil {
+		if a.giftOwnerMatches(ctx, chatID, res.Recipient) && a.store != nil {
 			inv, _ := a.store.GetInvite(ctx, code)
 			a.sendGiftRepeatScreen(ctx, chatID, a.giftActivatedExpire(ctx, code, inv))
 			return

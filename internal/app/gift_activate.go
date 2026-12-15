@@ -161,7 +161,7 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 	}
 	if earlyAttempt != nil {
 		if earlyAttempt.State == model.GiftAttemptActivated {
-			if earlyAttempt.TelegramID == tgID && tgID != 0 {
+			if a.giftOwnerMatches(ctx, tgID, earlyAttempt.TelegramID) {
 				exp := earlyAttempt.PlannedExpire
 				if exp == "" {
 					exp = a.giftActivatedExpire(ctx, code, inv)
@@ -174,7 +174,7 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 	}
 	status := inv.GiftStatus(now)
 	if status == model.GiftStatusActivated {
-		if inv.GiftRecipient == tgID && tgID != 0 {
+		if a.giftOwnerMatches(ctx, tgID, inv.GiftRecipient) {
 			return GiftActivationResult{
 				Outcome:  GiftOutcomeAlreadyOwn,
 				Deadline: deadline,
@@ -212,8 +212,12 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 	if att != nil {
 		switch att.State {
 		case model.GiftAttemptActivated:
-			if att.TelegramID == tgID {
-				return GiftActivationResult{Outcome: GiftOutcomeAlreadyOwn, Deadline: deadline, ExpireAt: att.PlannedExpire}
+			if a.giftOwnerMatches(ctx, tgID, att.TelegramID) {
+				exp := att.PlannedExpire
+				if exp == "" {
+					exp = a.giftActivatedExpire(ctx, code, inv)
+				}
+				return GiftActivationResult{Outcome: GiftOutcomeAlreadyOwn, Deadline: deadline, ExpireAt: exp}
 			}
 			return GiftActivationResult{Outcome: model.GiftStatusActivated, Deadline: deadline}
 		default:
@@ -224,7 +228,7 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 	elig := a.CheckGiftEligibility(ctx, tgID, code)
 	if elig.Status != GiftCheckEligible {
 		if elig.Status == model.GiftStatusActivated {
-			if elig.Recipient == tgID {
+			if a.giftOwnerMatches(ctx, tgID, elig.Recipient) {
 				return GiftActivationResult{
 					Outcome:  GiftOutcomeAlreadyOwn,
 					Deadline: elig.Deadline,
@@ -269,7 +273,7 @@ func (a *App) ActivateGift(ctx context.Context, tgID int64, code string) GiftAct
 	case storage.GiftReserveChecking:
 		return GiftActivationResult{Outcome: GiftOutcomeChecking, Deadline: deadline}
 	case storage.GiftReserveActivated:
-		if reserved.Invite != nil && reserved.Invite.GiftRecipient == tgID {
+		if reserved.Invite != nil && a.giftOwnerMatches(ctx, tgID, reserved.Invite.GiftRecipient) {
 			return GiftActivationResult{
 				Outcome:  GiftOutcomeAlreadyOwn,
 				Deadline: deadline,
@@ -459,6 +463,32 @@ func (a *App) markGiftAttemptUncertain(ctx context.Context, code string, tgID in
 	}
 }
 
+// giftOwnerMatches сообщает, что подарок принадлежит зрителю: текущему
+// идентификатору или одному из известных связанных с ним (web_users,
+// перенесённый аккаунт). Ошибка чтения истории не раскрывает чужое владение.
+func (a *App) giftOwnerMatches(ctx context.Context, viewer, owner int64) bool {
+	if viewer == 0 || owner == 0 {
+		return false
+	}
+	if viewer == owner {
+		return true
+	}
+	if a.store == nil {
+		return false
+	}
+	h, err := a.store.GiftHistory(ctx, viewer)
+	if err != nil {
+		a.log.Warn("подарок: связь аккаунтов зрителя", "err", err)
+		return false
+	}
+	for _, id := range h.IDs {
+		if id == owner {
+			return true
+		}
+	}
+	return false
+}
+
 // sendGiftRepeatScreen — экран повтора победителя по образцу 05.
 func (a *App) sendGiftRepeatScreen(ctx context.Context, chatID int64, expireAt string) {
 	lang := a.lang(chatID)
@@ -525,7 +555,7 @@ func (a *App) sendGiftStatusScreen(ctx context.Context, chatID int64, code strin
 	}
 	deadline := formatGiftDeadline(inv.ExpiresAt)
 	if inv.GiftStatus(a.serverNow()) == model.GiftStatusActivated {
-		if inv.GiftRecipient == chatID && chatID != 0 {
+		if a.giftOwnerMatches(ctx, chatID, inv.GiftRecipient) {
 			a.sendGiftRepeatScreen(ctx, chatID, a.giftActivatedExpire(ctx, code, inv))
 			return
 		}
