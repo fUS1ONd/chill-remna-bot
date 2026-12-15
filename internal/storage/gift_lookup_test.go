@@ -45,7 +45,7 @@ func TestGiftLookupAndRevoke(t *testing.T) {
 		// срока активации и VPN история активации сохраняется.
 		activated := &model.Invite{
 			Code: "lookup-activated", MaxUses: 1, ExpiresAt: now.Add(-time.Hour).Format(time.RFC3339),
-			Grant: model.InviteGrantGift, GiftBatch: "lookup-batch", GiftNumber: 4,
+			Grant: model.InviteGrantGift, GiftBatch: "lookup-other", GiftNumber: 4,
 			GiftState: model.GiftStateActivated, GiftRecipient: 777,
 			GiftActivatedAt: now.Add(-40 * 24 * time.Hour).Format(time.RFC3339),
 		}
@@ -55,7 +55,7 @@ func TestGiftLookupAndRevoke(t *testing.T) {
 		// Просроченный доступный подарок.
 		expired := &model.Invite{
 			Code: "lookup-expired", MaxUses: 1, ExpiresAt: now.Add(-time.Hour).Format(time.RFC3339),
-			Grant: model.InviteGrantGift, GiftBatch: "lookup-batch", GiftNumber: 5,
+			Grant: model.InviteGrantGift, GiftBatch: "lookup-other", GiftNumber: 5,
 			GiftState: model.GiftStateAvailable,
 		}
 		if err := st.CreateInvite(ctx, expired); err != nil {
@@ -104,7 +104,7 @@ func TestGiftLookupAndRevoke(t *testing.T) {
 			t.Fatalf("партия после отзыва: %+v err=%v", list, err)
 		}
 		found, err := st.GetGiftByNumber(ctx, 1)
-		if err != nil || found == nil || found.Revoked || found.GiftStatus(now) != model.GiftStatusRevoked {
+		if err != nil || found == nil || !found.Revoked || found.GiftStatus(now) != model.GiftStatusRevoked {
 			t.Fatalf("поиск отозванного после отзыва: %+v err=%v", found, err)
 		}
 

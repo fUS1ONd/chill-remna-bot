@@ -73,6 +73,11 @@ type Storage interface {
 	// GiftHistory — история текущего и известных связанных аккаунтов для
 	// проверки допуска к подарку. Ошибка чтения не означает «истории нет».
 	GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
+	// GetGiftByNumber ищет подарок по номеру из TXT; RevokeGift отзывает
+	// только доступный подарок. Повторный отзыв и активированный подарок
+	// возвращают false без ошибки.
+	GetGiftByNumber(ctx context.Context, number int) (*model.Invite, error)
+	RevokeGift(ctx context.Context, code string) (bool, error)
 
 	SetAutoPay(ctx context.Context, ap *model.AutoPay) error
 	UpdateAutoPaySnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error
@@ -3080,6 +3085,57 @@ func (b *base) CreateGiftBatch(ctx context.Context, batchID string, count int, c
 func (b *base) ListGiftBatch(ctx context.Context, batchID string) ([]model.Invite, error) {
 	return b.queryInvites(ctx,
 		"SELECT "+inviteCols+inviteFrom+" WHERE i.grant_kind = 'gift' AND g.gift_batch = "+b.ph(1)+" ORDER BY g.gift_number ASC, i.code ASC", batchID)
+}
+
+// GetGiftByNumber — подарок по номеру из TXT. Номер не даёт права на
+// активацию и не заменяет код.
+func (b *base) GetGiftByNumber(ctx context.Context, number int) (*model.Invite, error) {
+	inv, err := scanInvite(b.db.QueryRowContext(ctx,
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.grant_kind = 'gift' AND g.gift_number = "+b.ph(1), number))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
+// RevokeGift отзывает доступный подарок: обе ссылки перестают действовать,
+// остальные подарки не меняются. Активированный подарок остаётся в истории.
+func (b *base) RevokeGift(ctx context.Context, code string) (bool, error) {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	res, err := tx.ExecContext(ctx,
+		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1)+
+			" AND grant_kind = 'gift' AND revoked = 0 AND used = 0"+
+			" AND NOT EXISTS (SELECT 1 FROM gift_invites g WHERE g.code = "+b.ph(2)+
+			" AND (g.gift_state = 'activated' OR g.gift_activated_at <> '' OR g.gift_recipient <> 0))",
+		code, code)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE gift_invites SET gift_state = 'revoked' WHERE code = "+b.ph(1)+
+			" AND gift_state <> 'activated' AND gift_activated_at = '' AND gift_recipient = 0", code); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // inviteCols — колонки приглашения в порядке scanInvite.

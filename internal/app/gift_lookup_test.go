@@ -321,12 +321,13 @@ func TestGiftLookupRevoke_FourStatesStaleAndError(t *testing.T) {
 		if other == "" {
 			other = giftBatchFindCallback(fm, "Поиск по номеру")
 		}
-		if other == "" {
+		if other != "" {
+			a.handleCallback(ctx, cb(admin, other))
+			if !strings.Contains(fm.last(), "Введите номер из TXT.") {
+				t.Fatalf("экран поиска не вернулся:\n%s", fm.last())
+			}
+		} else if !strings.Contains(fm.last(), "Введите номер из TXT.") {
 			t.Fatalf("нет кнопки перехода к поиску: %v", fm.allCallbackData())
-		}
-		a.handleCallback(ctx, cb(admin, other))
-		if !strings.Contains(fm.last(), "Введите номер из TXT.") {
-			t.Fatalf("экран поиска не вернулся:\n%s", fm.last())
 		}
 		before := fm.textCount()
 		a.handleMessage(ctx, msgText(admin, number))
@@ -635,6 +636,7 @@ func parseGiftLinksTXT(t *testing.T, data []byte) map[int]giftTXTBlock {
 		if tg == "" || web == "" {
 			t.Fatalf("в блоке № %d нет обеих ссылок:\n%s", n, body)
 		}
+		body = strings.TrimSuffix(body, "\n\n")
 		out[n] = giftTXTBlock{number: n, tg: tg, web: web, body: body}
 	}
 	return out

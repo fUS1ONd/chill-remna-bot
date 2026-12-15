@@ -126,19 +126,38 @@ func (a *App) onGiftAdmin(ctx context.Context, chatID int64, val, cqID string) {
 	}
 	action, arg, _ := strings.Cut(val, ":")
 	ui := a.getUI(chatID)
+	ui.adminInput = ""
+	ui.inputBack = ""
 	switch action {
 	case "start", "new":
 		a.showGiftAdminStart(ctx, chatID, false, 0)
 	case "lookup":
-		ui.adminInput = ""
-		ui.inputBack = ""
-		lang := a.lang(chatID)
-		a.sendKB(ctx, chatID, i18n.T(lang, "giftadm.lookup_stub"), [][]models.InlineKeyboardButton{
-			{btn(i18n.T(lang, "btn.back"), cbGiftAdm+":start")},
-		})
+		a.showGiftLookup(ctx, chatID, false)
+	case "card":
+		if n, ok := parseGiftNumber(arg); ok {
+			a.showGiftCardByNumber(ctx, chatID, n)
+		} else {
+			a.showGiftLookup(ctx, chatID, true)
+		}
+	case "copy":
+		if n, ok := parseGiftNumber(arg); ok {
+			a.showGiftCopy(ctx, chatID, n)
+		} else {
+			a.showGiftLookup(ctx, chatID, true)
+		}
+	case "revoke":
+		if n, ok := parseGiftNumber(arg); ok {
+			a.showGiftRevokeConfirm(ctx, chatID, n)
+		} else {
+			a.showGiftLookup(ctx, chatID, true)
+		}
+	case "revoke_yes":
+		if n, ok := parseGiftNumber(arg); ok {
+			a.applyGiftRevoke(ctx, chatID, n)
+		} else {
+			a.showGiftLookup(ctx, chatID, true)
+		}
 	case "retry":
-		ui.adminInput = ""
-		ui.inputBack = ""
 		a.retryGiftBatch(ctx, chatID, arg)
 	default:
 		a.showGiftAdminStart(ctx, chatID, false, 0)
