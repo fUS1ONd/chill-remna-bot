@@ -519,3 +519,44 @@ func TestGiftExpiry_NormalAndPerpetualUnchanged(t *testing.T) {
 		t.Fatalf("бессрочному показана витрина/подарок: %+v", p)
 	}
 }
+
+func TestGiftExpiry_DisabledSubscriptionHidesGiftCard(t *testing.T) {
+	panel := newGiftActivationPanel()
+	a, fm, fs, _ := giftUpgradeTestApp(t, panel)
+	ctx := context.Background()
+	now, _ := time.Parse(time.RFC3339, giftExpiryActivateAt)
+	a.now = func() time.Time { return now.Add(5 * 24 * time.Hour) }
+
+	const disabledUID = int64(1000008023)
+	expire := now.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+	panel.mu.Lock()
+	panel.users[fmt.Sprintf("tg_%d", disabledUID)] = &giftPanelUser{
+		UUID: fmt.Sprintf("uuid-%d", disabledUID), ID: disabledUID, Username: fmt.Sprintf("tg_%d", disabledUID),
+		TelegramID: disabledUID, Tag: "CHILLBOT", Status: "DISABLED", ExpireAt: expire,
+		Traffic: int64(100) << 30, Strategy: "NO_RESET", CreatedAt: giftExpiryActivateAt,
+		SubURL: fmt.Sprintf("https://sub.example/tg_%d", disabledUID),
+	}
+	panel.mu.Unlock()
+	if err := fs.UpsertUser(ctx, disabledUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetSubExpiry(ctx, disabledUID, expire, "gift"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.SetWhitelisted(ctx, disabledUID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	sub := a.MiniSubscription(ctx, disabledUID)
+	if !strings.EqualFold(sub.Status, "DISABLED") {
+		t.Fatalf("ожидался статус DISABLED, получили %q", sub.Status)
+	}
+	if subMap := structMap(t, sub); subMap["gift"] != nil {
+		t.Fatalf("заблокированная подарочная подписка не должна возвращать карточку gift: %+v", subMap["gift"])
+	}
+
+	a.handleCallback(ctx, cb(disabledUID, "menu:mysubs"))
+	if strings.Contains(fm.last(), "🎁 Подарок") {
+		t.Fatalf("в Telegram для DISABLED не должна показываться карточка подарка:\n%s", fm.last())
+	}
+}

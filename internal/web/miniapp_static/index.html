@@ -1236,7 +1236,7 @@ function renderGiftResult(kind,u,code,months){
     var okNote=(u.gift_expired||days<1)?'Обход белых списков уже доступен.':'Обход белых списков уже доступен. Все '+days+' '+plural(days,'день','дня','дней')+' подарка сохранены.';
     h+='<div class="title">✅ Тариф подключён</div>'+
       '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">«'+esc(u.plan_name)+'» действует до '+esc(u.final_date)+'.</div>'+
-      '<div class="hint" style="color:var(--text)">'+okNote+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(okNote)+'</div>'+
       '<div class="hint">С баланса списано '+esc(rub(u.cost_kopecks))+' ₽. Осталось '+esc(rub(u.balance_kopecks))+' ₽.</div>'+
       '<button class="btn" style="margin-top:14px" onclick="boot()">Подключить VPN</button></div></div>';
   }else if(kind==='short'){

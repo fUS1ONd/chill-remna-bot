@@ -767,7 +767,9 @@ function giftNewLine(d){
   return dv?tr+' · '+dv:tr;
 }
 function giftTermsFor(d){
-  return (d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';
+  var t=(d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';
+  if(!t&&STATE.gift&&STATE.gift.expired)t=T('gift_late_terms');
+  return t;
 }
 function giftStorefrontHTML(){
   var g=STATE.gift||{},terms=g.terms||'';

@@ -149,6 +149,9 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 	url, expireAt := snap.URL, snap.ExpireAt
 	dto.Active = true
 	dto.Status = snap.Status
+	if strings.EqualFold(snap.Status, remnawave.StatusDisabled) {
+		dto.Gift = nil
+	}
 	dto.SubURL = a.rewriteSub(url)
 	dto.TrafficOK = true
 	dto.TrafficUsed = snap.TrafficUsed
