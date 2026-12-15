@@ -14,6 +14,10 @@ type GiftPreviewDTO struct {
 	Deadline string `json:"deadline,omitempty"`
 	// Invite — код принадлежит обычному приглашению, а не подарку.
 	Invite bool `json:"invite,omitempty"`
+	// Outcome/Until заполняются только для авторизованного победителя:
+	// already_owned и дата его подписки. Чужим не раскрываются.
+	Outcome string `json:"outcome,omitempty"`
+	Until   string `json:"until,omitempty"`
 }
 
 // GiftActivateDTO — ответ активации подарка из веб-кабинета.
@@ -31,7 +35,9 @@ type GiftActivateDTO struct {
 }
 
 // handleCabinetGift отдаёт состояние подарка по ?inv=<код>. Ручка публичная:
-// страницу открывают до входа. Код не логируется.
+// страницу открывают до входа. Если передан действующий пропуск, победитель
+// получает свой исход already_owned и дату подписки; остальные — только
+// публичное состояние. Код не логируется.
 func (s *Server) handleCabinetGift(w http.ResponseWriter, r *http.Request) {
 	if !s.cabinetOK() {
 		http.NotFound(w, r)
@@ -45,6 +51,10 @@ func (s *Server) handleCabinetGift(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	if id, _, ok := s.miniAuth(r); ok {
+		writeJSON(w, http.StatusOK, s.mini.GiftPreviewFor(ctx, id, code))
+		return
+	}
 	writeJSON(w, http.StatusOK, s.mini.GiftPreview(ctx, code))
 }
 

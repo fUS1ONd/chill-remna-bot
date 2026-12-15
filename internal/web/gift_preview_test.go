@@ -59,6 +59,11 @@ func (f *fakeMini) GiftPreview(_ context.Context, code string) GiftPreviewDTO {
 	return f.giftResp
 }
 
+func (f *fakeMini) GiftPreviewFor(ctx context.Context, id int64, code string) GiftPreviewDTO {
+	f.giftViewer = id
+	return f.GiftPreview(ctx, code)
+}
+
 // Публичная ручка предпросмотра отдаёт состояние и срок, не эхо-ит код и
 // работает без входа.
 func TestGiftPreviewEndpoint(t *testing.T) {
@@ -132,5 +137,58 @@ func TestGiftPreviewEndpointRevokedExpiredActivatedNoLeak(t *testing.T) {
 		if w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s: кеширование ответа %q", state, w.Header().Get("Cache-Control"))
 		}
+	}
+}
+
+// Авторизованный победитель получает свой исход already_owned и дату подписки
+// даже в состоянии activated; чужие и неподтверждённые аккаунты не получают
+// 403 и не видят чужой исход. Без действующего пропуска ручка публичная.
+func TestGiftPreviewEndpointAuthenticatedWinner(t *testing.T) {
+	f := &fakeMini{
+		denied:  true,
+		blocked: true,
+		giftResp: GiftPreviewDTO{
+			State:   "activated",
+			Outcome: "already_owned",
+			Until:   "14 января 2027, 18:00 МСК",
+		},
+	}
+	h := gateServer(t, f)
+	const secret = "GiftSecretCodeWinner"
+	tok := webToken(f, -7, 0)
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, gateReq(http.MethodGet, "/api/cabinet/gift?inv="+secret, "", tok, "203.0.113.95"))
+	if w.Code != http.StatusOK || f.giftViewer != -7 || f.giftCode != secret {
+		t.Fatalf("авторизованный предпросмотр: код %d viewer=%d code=%q", w.Code, f.giftViewer, f.giftCode)
+	}
+	var got GiftPreviewDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "activated" || got.Outcome != "already_owned" || got.Until != "14 января 2027, 18:00 МСК" {
+		t.Fatalf("ответ победителя: %+v", got)
+	}
+	if strings.Contains(w.Body.String(), secret) || strings.Contains(w.Body.String(), "-7") {
+		t.Fatalf("ответ раскрыл код/идентификатор: %s", w.Body.String())
+	}
+	if w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("кеширование ответа: %q", w.Header().Get("Cache-Control"))
+	}
+
+	// Недействительный пропуск не ломает публичный предпросмотр.
+	f.giftViewer = 0
+	f.giftResp = GiftPreviewDTO{State: "activated"}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, gateReq(http.MethodGet, "/api/cabinet/gift?inv="+secret, "", "bad-token", "203.0.113.96"))
+	if w.Code != http.StatusOK || f.giftViewer != 0 {
+		t.Fatalf("недействительный пропуск: код %d viewer=%d", w.Code, f.giftViewer)
+	}
+	var pub GiftPreviewDTO
+	if err := json.Unmarshal(w.Body.Bytes(), &pub); err != nil {
+		t.Fatal(err)
+	}
+	if pub.State != "activated" || pub.Outcome != "" || pub.Until != "" {
+		t.Fatalf("публичный ответ: %+v", pub)
 	}
 }

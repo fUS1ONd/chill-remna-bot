@@ -41,8 +41,9 @@ type fakeMini struct {
 	accessAsked   int
 	approvalAsked int
 	// giftCode, giftResp — что дошло до GiftPreview и что он вернул.
-	giftCode string
-	giftResp GiftPreviewDTO
+	giftCode   string
+	giftViewer int64
+	giftResp   GiftPreviewDTO
 	// giftEntry — аккаунт пришёл по ссылке подарка и ему открыт только
 	// ограниченный путь до активации; giftActivate* — что дошло до активации.
 	giftEntry         bool

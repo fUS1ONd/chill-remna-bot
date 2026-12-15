@@ -50,9 +50,12 @@ function giftStartInv(s){
   for(var i=0;i<t.length;i++)if(t[i].indexOf('inv_')===0)return t[i].slice(4);
   return null;
 }
-// Безопасный предпросмотр подарка: без авторизации, ничего не списывает.
+// Безопасный предпросмотр подарка: авторизация необязательна (нужна лишь
+// победителю для своего исхода), ничего не списывает.
 function giftPreview(code){
-  return fetch('/api/cabinet/gift?inv='+encodeURIComponent(code||''),{headers:{'Accept':'application/json'}}).then(function(r){
+  var h={'Accept':'application/json'};
+  if(typeof TOKEN!=='undefined'&&TOKEN)h['Authorization']='Bearer '+TOKEN;
+  return fetch('/api/cabinet/gift?inv='+encodeURIComponent(code||''),{headers:h}).then(function(r){
     if(!r.ok)throw new Error('HTTP '+r.status);
     return r.json();
   });
@@ -130,10 +133,13 @@ function giftOutcomeHTML(dto){
     title='Вы уже получили подарок';
     body=p(until?('Подписка до '+until+'.'):'Подписка уже активна в вашем аккаунте.');
     action=btn('Моя подписка','giftOpenSub()');
-  }else if(o==='checking'||o==='status_checking'){
+  }else if(o==='checking'||o==='status_checking'||o==='activating'){
     if(o==='status_checking'){
       title='Уточняем статус…';
       body=p('Проверяем, появилась ли подписка в вашем аккаунте.');
+    }else if(o==='activating'){
+      title='Активируем подарок…';
+      body=p('Настраиваем VPN для вас.');
     }else{
       title='Проверяем активацию';
       body=p('Ответ задерживается. Проверьте статус через пару минут.');

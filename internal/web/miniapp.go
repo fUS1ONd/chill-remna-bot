@@ -78,6 +78,9 @@ type MiniProvider interface {
 	// без расхода приглашения. Invite=true — код принадлежит обычному
 	// приглашению (не подарку), и страница продолжает обычный вход.
 	GiftPreview(ctx context.Context, code string) GiftPreviewDTO
+	// GiftPreviewFor — предпросмотр для авторизованного зрителя: победитель
+	// получает already_owned и дату подписки, остальные — обычное состояние.
+	GiftPreviewFor(ctx context.Context, tgID int64, code string) GiftPreviewDTO
 	// GiftEntryAllowed — аккаунт пришёл по ссылке подарка и до активации ему
 	// открыт только ограниченный путь: статус, повтор письма, подтверждение и
 	// активация подарка. Полный кабинет это не открывает.

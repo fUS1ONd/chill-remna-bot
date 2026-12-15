@@ -1631,7 +1631,7 @@ async function giftResend(el){
 }
 async function giftActivate(el,statusCheck){
   haptic('tap');busy(el,true);
-  if(statusCheck)await renderGiftScreen({state:'checking',outcome:'status_checking'},STATE.giftCode);
+  await renderGiftScreen({state:'checking',outcome:statusCheck?'status_checking':'activating'},STATE.giftCode);
   try{
     var r=await post('/api/cabinet/gift/activate',{code:STATE.giftCode||''});
     STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
@@ -1649,10 +1649,11 @@ async function giftActivate(el,statusCheck){
     if(e&&e.status===401)return;
     toast(e.message||T('error'),'err');
     if(statusCheck){await renderGiftScreen({state:'checking',outcome:'checking'},STATE.giftCode);return;}
+    await renderGiftScreen({state:'available'},STATE.giftCode);return;
   }
   busy(el,false);
 }
-async function giftOpenConnect(){await boot();go('connect');}
+async function giftOpenConnect(){await boot();if(TOKEN&&CUR&&CUR.name==='home')go('connect');}
 function giftOpenSub(){boot();}
 function giftStatusCheck(el){return giftActivate(el,true);}
 
@@ -1767,7 +1768,7 @@ async function boot(){
         var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
         if(!(gdto&&gdto.invite)){
           var st=(gdto&&gdto.state)||'invalid';
-          if(st!=='available')store('cab_start',null);
+          if(st!=='available'&&st!=='checking')store('cab_start',null);
           STATE.giftCode=giftCode;
           STATE.giftDeadline=(gdto&&gdto.deadline)||'';
           await renderGiftScreen(gdto||{state:'invalid'},giftCode);

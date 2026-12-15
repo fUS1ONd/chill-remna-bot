@@ -41,6 +41,17 @@ func formatGiftDeadline(raw string) string {
 // GiftPreview — безопасный предпросмотр подарка по коду. Ничего не списывает
 // и не меняет: только состояние и срок. Код в журналы не пишется.
 func (a *App) GiftPreview(ctx context.Context, code string) web.GiftPreviewDTO {
+	return a.giftPreview(ctx, 0, code)
+}
+
+// GiftPreviewFor — предпросмотр подарка для авторизованного зрителя. Чужие
+// данные не раскрываются: исход already_owned и срок подписки отдаются только
+// тому, кто сам получил подарок (или связанный с ним аккаунт).
+func (a *App) GiftPreviewFor(ctx context.Context, tgID int64, code string) web.GiftPreviewDTO {
+	return a.giftPreview(ctx, tgID, code)
+}
+
+func (a *App) giftPreview(ctx context.Context, tgID int64, code string) web.GiftPreviewDTO {
 	code = strings.ToLower(strings.TrimSpace(code))
 	if code == "" {
 		return web.GiftPreviewDTO{State: model.GiftStatusNoCode}
@@ -59,10 +70,53 @@ func (a *App) GiftPreview(ctx context.Context, code string) web.GiftPreviewDTO {
 	if !inv.Gift() {
 		return web.GiftPreviewDTO{Invite: true}
 	}
-	return web.GiftPreviewDTO{
+	dto := web.GiftPreviewDTO{
 		State:    a.giftDisplayStatus(ctx, inv),
 		Deadline: formatGiftDeadline(inv.ExpiresAt),
 	}
+	if dto.State == model.GiftStatusActivated && tgID != 0 {
+		if until, own := a.giftPreviewOwnerUntil(ctx, tgID, inv); own {
+			dto.Outcome = GiftOutcomeAlreadyOwn
+			dto.Until = until
+		}
+	}
+	return dto
+}
+
+// giftPreviewOwnerUntil проверяет, принадлежит ли уже активированный подарок
+// зрителю либо одному из известных связанных с ним аккаунтов. Ошибка чтения
+// истории не раскрывает получателя: зритель получает обычное состояние.
+func (a *App) giftPreviewOwnerUntil(ctx context.Context, tgID int64, inv *model.Invite) (string, bool) {
+	if tgID == 0 || inv == nil || a.store == nil {
+		return "", false
+	}
+	hist, err := a.store.GiftHistory(ctx, tgID)
+	if err != nil {
+		a.log.Warn("gift preview: история зрителя", "err", err)
+		return "", false
+	}
+	owns := func(id int64) bool {
+		if id == 0 {
+			return false
+		}
+		for _, linked := range hist.IDs {
+			if linked == id {
+				return true
+			}
+		}
+		return false
+	}
+	own := owns(inv.GiftRecipient)
+	if !own {
+		if att, err := a.store.GiftAttempt(ctx, inv.Code); err == nil && att != nil &&
+			att.State == model.GiftAttemptActivated && owns(att.TelegramID) {
+			own = true
+		}
+	}
+	if !own {
+		return "", false
+	}
+	return formatGiftDeadline(a.giftActivatedExpire(ctx, inv.Code, inv)), true
 }
 
 // isGiftInvite сообщает, что код принадлежит подарку; старые обработчики

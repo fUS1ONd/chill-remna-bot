@@ -110,6 +110,15 @@ func giftWebActivateHTTP(t *testing.T, base, token, code string) map[string]any 
 	return resp
 }
 
+func giftWebPreview(t *testing.T, base, token, code string) map[string]any {
+	t.Helper()
+	_, resp := giftHTTPJSON(t, http.MethodGet, base+"/api/cabinet/gift?inv="+code, token, "", http.StatusOK)
+	if s := fmt.Sprint(resp); strings.Contains(s, code) {
+		t.Fatalf("ответ предпросмотра раскрыл код подарка: %s", s)
+	}
+	return resp
+}
+
 // Веб первым: подтверждённый почтовый аккаунт получает подписку с параметрами
 // 05, видит дату, остаток трафика и ссылку подключения; в панели одна
 // подписка, а платежей, чеков и автосписаний нет.
@@ -240,6 +249,7 @@ func TestGiftWebActivate_RepeatOtherAndOrder(t *testing.T) {
 
 		tokenA := giftWebActivateRegister(t, base, "winner@example.com", code)
 		tokenB := giftWebActivateRegister(t, base, "stranger@example.com", code)
+		tokenU := giftWebActivateRegister(t, base, "unverified@example.com", code)
 		giftWebActivateVerify(t, a, mail, base, "winner@example.com")
 		giftWebActivateVerify(t, a, mail, base, "stranger@example.com")
 
@@ -260,8 +270,9 @@ func TestGiftWebActivate_RepeatOtherAndOrder(t *testing.T) {
 		if other["state"] != model.GiftStatusActivated || other["until"] != nil {
 			t.Fatalf("другой человек после веб-активации: %v", other)
 		}
+		idA := mustWebID(t, st, "winner@example.com")
 		if s := fmt.Sprint(other); strings.Contains(s, "winner@example.com") ||
-			strings.Contains(s, fmt.Sprintf("tg_%d", mustWebID(t, st, "winner@example.com"))) {
+			strings.Contains(s, fmt.Sprintf("tg_%d", idA)) {
 			t.Fatalf("чужой ответ раскрыл победителя: %s", s)
 		}
 		wuB, err := st.GetWebUserByEmail(ctx, "stranger@example.com")
@@ -275,6 +286,26 @@ func TestGiftWebActivate_RepeatOtherAndOrder(t *testing.T) {
 			t.Fatalf("чужой запрос затронул панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
 		}
 
+		// Повторное открытие ссылки: победитель видит свой исход и дату, а
+		// чужие и неподтверждённые аккаунты — только обычное состояние без 403
+		// и без чужих данных.
+		previewA := giftWebPreview(t, base, tokenA, code)
+		if previewA["state"] != model.GiftStatusActivated ||
+			previewA["outcome"] != GiftOutcomeAlreadyOwn || previewA["until"] != gwaUntil {
+			t.Fatalf("предпросмотр победителя: %v", previewA)
+		}
+		for name, tok := range map[string]string{"чужой": tokenB, "неподтверждённый": tokenU} {
+			preview := giftWebPreview(t, base, tok, code)
+			if preview["state"] != model.GiftStatusActivated ||
+				preview["outcome"] != nil || preview["until"] != nil {
+				t.Fatalf("предпросмотр (%s): %v", name, preview)
+			}
+			if s := fmt.Sprint(preview); strings.Contains(s, "winner@example.com") ||
+				strings.Contains(s, "stranger@example.com") {
+				t.Fatalf("предпросмотр (%s) раскрыл личные данные: %s", name, s)
+			}
+		}
+
 		// Другой человек в Telegram по той же паре ссылок тоже не получает VPN.
 		const otherTG = int64(1000006101)
 		before := len(fm.texts)
@@ -286,6 +317,18 @@ func TestGiftWebActivate_RepeatOtherAndOrder(t *testing.T) {
 		}
 		if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
 			t.Fatalf("Telegram-повтор после веб-активации затронул панель: попыток %d, записей %d, пользователей %d", attempts, writes, users)
+		}
+
+		// После привязки Telegram аккаунт переезжает на новый номер, но
+		// победитель по-прежнему узнаёт свой подарок и его срок.
+		const boundTG = int64(1000006199)
+		if err := st.MoveAccount(ctx, idA, boundTG); err != nil {
+			t.Fatalf("перенос аккаунта после привязки: %v", err)
+		}
+		linked := a.GiftPreviewFor(ctx, boundTG, code)
+		if linked.State != model.GiftStatusActivated || linked.Outcome != GiftOutcomeAlreadyOwn ||
+			linked.Until != gwaUntil {
+			t.Fatalf("предпросмотр связанного аккаунта: %+v", linked)
 		}
 		if strings.Contains(logs.String(), code) {
 			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
@@ -314,6 +357,16 @@ func TestGiftWebActivate_RepeatOtherAndOrder(t *testing.T) {
 		resp := giftWebActivateHTTP(t, base, token, code)
 		if resp["state"] != model.GiftStatusActivated || resp["until"] != nil {
 			t.Fatalf("веб после Telegram-активации: %v", resp)
+		}
+		previewLate := giftWebPreview(t, base, token, code)
+		if previewLate["state"] != model.GiftStatusActivated ||
+			previewLate["outcome"] != nil || previewLate["until"] != nil {
+			t.Fatalf("предпросмотр чужого после Telegram-активации: %v", previewLate)
+		}
+		winnerPreview := a.GiftPreviewFor(ctx, winner, code)
+		if winnerPreview.State != model.GiftStatusActivated ||
+			winnerPreview.Outcome != GiftOutcomeAlreadyOwn || winnerPreview.Until != gwaUntil {
+			t.Fatalf("предпросмотр победителя из Telegram: %+v", winnerPreview)
 		}
 		wu, err := st.GetWebUserByEmail(ctx, "late@example.com")
 		if err != nil || wu == nil {

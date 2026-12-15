@@ -35,6 +35,8 @@ func TestGiftActivatePagesMatchApprovedMockup(t *testing.T) {
 		"Проверяем активацию",
 		"Ответ задерживается. Проверьте статус через пару минут.",
 		"Проверить статус",
+		"Активируем подарок…",
+		"Настраиваем VPN для вас.",
 		"Не удалось активировать подарок",
 		"Подписка не выдана. Подарок можно забрать по этой же ссылке до окончания срока активации.",
 		"У вас уже был пробный период",
@@ -58,6 +60,7 @@ func TestGiftActivatePagesMatchApprovedMockup(t *testing.T) {
 		"giftOpenConnect",
 		"giftOpenSub",
 		"giftStatusCheck",
+		"giftPreview",
 	}
 
 	for _, page := range []string{"index.html", "minimal.html"} {
@@ -71,6 +74,17 @@ func TestGiftActivatePagesMatchApprovedMockup(t *testing.T) {
 				t.Errorf("%s: нет текста/действия образца 08 %q", page, w)
 			}
 		}
+		// Состояние сверки не теряет код подарка после перезагрузки вкладки.
+		if !strings.Contains(body, "st!=='available'&&st!=='checking'") {
+			t.Errorf("%s: cab_start сбрасывается и в состоянии checking", page)
+		}
+		if page == "index.html" {
+			if !strings.Contains(body, "if(TOKEN&&PAGE==='home')openConnect();") {
+				t.Errorf("%s: giftOpenConnect не проверяет успешный boot()", page)
+			}
+		} else if !strings.Contains(body, "if(TOKEN&&CUR&&CUR.name==='home')go('connect');") {
+			t.Errorf("%s: giftOpenConnect не проверяет успешный boot()", page)
+		}
 	}
 	sharedRaw, err := miniStaticFS.ReadFile("miniapp_static/shared.js")
 	if err != nil {
@@ -81,5 +95,8 @@ func TestGiftActivatePagesMatchApprovedMockup(t *testing.T) {
 		if !strings.Contains(shared, w) {
 			t.Errorf("shared.js: нет текста/состояния образца 08 %q", w)
 		}
+	}
+	if !strings.Contains(shared, "'Authorization':'Bearer '+TOKEN") {
+		t.Error("shared.js: предпросмотр не передаёт пропуск авторизованного зрителя")
 	}
 }
