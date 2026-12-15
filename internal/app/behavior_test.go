@@ -808,7 +808,14 @@ func (s *fakeStore) GiftHistory(_ context.Context, tgID int64) (storage.GiftHist
 			if u.TrialUsedAt != "" {
 				h.TrialUsed = true
 			}
-			if u.SubExpireAt != "" || u.Snapshot != nil {
+			if u.SubExpireAt != "" {
+				if u.NotifyKind == "trial" {
+					h.TrialUsed = true
+				} else {
+					h.Subscribed = true
+				}
+			}
+			if u.Snapshot != nil {
 				h.Subscribed = true
 			}
 		}

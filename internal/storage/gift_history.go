@@ -48,7 +48,8 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 
 	urows, err := b.db.QueryContext(ctx,
 		"SELECT COALESCE(blocked, 0), COALESCE(web_denied, 0), trial_used_at, "+
-			"COALESCE(sub_expire_at, ''), COALESCE(plan_snapshot, '') FROM users WHERE telegram_id IN ("+in+")",
+			"COALESCE(sub_expire_at, ''), COALESCE(notify_kind, ''), COALESCE(plan_snapshot, '') "+
+			"FROM users WHERE telegram_id IN ("+in+")",
 		args...)
 	if err != nil {
 		return h, err
@@ -56,8 +57,8 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 	for urows.Next() {
 		var blocked, webDenied int
 		var trial sql.NullString
-		var sub, snap string
-		if err := urows.Scan(&blocked, &webDenied, &trial, &sub, &snap); err != nil {
+		var sub, subKind, snap string
+		if err := urows.Scan(&blocked, &webDenied, &trial, &sub, &subKind, &snap); err != nil {
 			_ = urows.Close()
 			return h, err
 		}
@@ -67,7 +68,14 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 		if trial.Valid && trial.String != "" {
 			h.TrialUsed = true
 		}
-		if sub != "" || snap != "" {
+		if sub != "" {
+			if subKind == "trial" {
+				h.TrialUsed = true
+			} else {
+				h.Subscribed = true
+			}
+		}
+		if snap != "" {
 			h.Subscribed = true
 		}
 	}
@@ -78,15 +86,15 @@ func (b *base) GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
 	_ = urows.Close()
 
 	prows, err := b.db.QueryContext(ctx,
-		"SELECT method, months, status, COALESCE(plan_snapshot, '') FROM payments WHERE telegram_id IN ("+in+")",
+		"SELECT method, months, status FROM payments WHERE telegram_id IN ("+in+")",
 		args...)
 	if err != nil {
 		return h, err
 	}
 	for prows.Next() {
-		var method, status, snap string
+		var method, status string
 		var months int
-		if err := prows.Scan(&method, &months, &status, &snap); err != nil {
+		if err := prows.Scan(&method, &months, &status); err != nil {
 			_ = prows.Close()
 			return h, err
 		}

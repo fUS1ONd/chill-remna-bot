@@ -51,6 +51,13 @@ func TestGiftHistoryStore(t *testing.T) {
 		}
 		check(900004, false, false, true, false)
 
+		// Срок с видом «trial» — это прошлый триал, а не подписка.
+		_ = st.UpsertUser(ctx, 900040)
+		if err := st.SetSubExpiry(ctx, 900040, "2025-01-04T00:00:00Z", "trial"); err != nil {
+			t.Fatal(err)
+		}
+		check(900040, false, true, false, false)
+
 		_ = st.UpsertUser(ctx, 900005)
 		if err := st.SetBlocked(ctx, 900005, true); err != nil {
 			t.Fatal(err)

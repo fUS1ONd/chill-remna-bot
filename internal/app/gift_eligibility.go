@@ -107,11 +107,14 @@ func (a *App) CheckGiftEligibility(ctx context.Context, tgID int64, code string)
 		a.log.Warn("gift check: проверка в панели", "err", err)
 		return GiftEligibilityResult{Status: GiftCheckRetry}
 	}
-	if found || hist.Subscribed || hist.GiftUsed {
+	if hist.Subscribed || hist.GiftUsed {
 		return GiftEligibilityResult{Status: GiftCheckSubscribed}
 	}
 	if hist.TrialUsed {
 		return GiftEligibilityResult{Status: GiftCheckTrial}
+	}
+	if found {
+		return GiftEligibilityResult{Status: GiftCheckSubscribed}
 	}
 	return GiftEligibilityResult{Status: GiftCheckEligible, Deadline: deadline}
 }

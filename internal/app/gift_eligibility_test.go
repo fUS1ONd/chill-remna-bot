@@ -230,6 +230,22 @@ func TestGiftCheck_RefusalScreensMatchMockupAndDoNotConsume(t *testing.T) {
 			extra: giftNotUsedRef,
 		},
 		{
+			name: "реальный прошлый триал с учёткой в панели",
+			seed: func(t *testing.T, a *App, fm *fakeMsg, fs *fakeStore, panel *fakeGiftPanel, uid int64) {
+				_ = fs.UpsertUser(ctx, uid)
+				_ = fs.SetTrialUsed(ctx, uid, "2026-01-01T00:00:00Z")
+				_ = fs.SetSubExpiry(ctx, uid, "2026-01-04T00:00:00Z", "trial")
+				_ = fs.AddPayment(ctx, &model.Payment{
+					TelegramID: uid, Method: model.PayMethodTrial, Months: 0,
+					Amount: "—", Status: model.PaymentPaid, CreatedAt: "2026-01-01T00:00:00Z",
+				})
+				panel.seed(uid, "2026-01-04T00:00:00Z")
+			},
+			title: "У вас уже был пробный период",
+			body:  "Подарок доступен только тем, у кого ещё не было подписки или пробного периода.",
+			extra: giftNotUsedRef,
+		},
+		{
 			name: "истёкшая подписка в локальной истории",
 			seed: func(t *testing.T, a *App, fm *fakeMsg, fs *fakeStore, panel *fakeGiftPanel, uid int64) {
 				_ = fs.UpsertUser(ctx, uid)
