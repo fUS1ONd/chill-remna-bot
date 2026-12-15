@@ -481,6 +481,7 @@ type fakeStore struct {
 	wlIDs      map[int64]bool
 	invites    map[string]*model.Invite
 	inviteUses []model.InviteUse
+	giftSeq    int
 	autopays   map[int64]*model.AutoPay
 	seq        int64
 	// receipts — чеки «Мой налог» по ключу «провайдер/id платежа».
@@ -575,7 +576,65 @@ func (s *fakeStore) CreateInvite(_ context.Context, inv *model.Invite) error {
 	}
 	cp := *inv
 	s.invites[inv.Code] = &cp
+	if inv.Gift() && inv.GiftNumber > s.giftSeq {
+		s.giftSeq = inv.GiftNumber
+	}
 	return nil
+}
+
+func (s *fakeStore) CreateGiftBatch(_ context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if count <= 0 || len(codes) != count {
+		return nil, fmt.Errorf("неверный размер партии подарков")
+	}
+	if s.invites == nil {
+		s.invites = map[string]*model.Invite{}
+	}
+	maxNum := s.giftSeq
+	for _, inv := range s.invites {
+		if inv.GiftNumber > maxNum {
+			maxNum = inv.GiftNumber
+		}
+	}
+	seen := map[string]bool{}
+	for _, code := range codes {
+		if _, ok := s.invites[code]; ok || seen[code] {
+			return nil, fmt.Errorf("дублирующийся код подарка")
+		}
+		seen[code] = true
+	}
+	out := make([]model.Invite, 0, count)
+	for i, code := range codes {
+		inv := model.Invite{
+			Code:       code,
+			MaxUses:    1,
+			ExpiresAt:  expiresAt,
+			CreatedAt:  createdAt,
+			Grant:      model.InviteGrantGift,
+			GiftBatch:  batchID,
+			GiftNumber: maxNum + 1 + i,
+			GiftState:  model.GiftStateAvailable,
+		}
+		cp := inv
+		s.invites[code] = &cp
+		out = append(out, inv)
+	}
+	s.giftSeq = maxNum + count
+	return out, nil
+}
+
+func (s *fakeStore) ListGiftBatch(_ context.Context, batchID string) ([]model.Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []model.Invite
+	for _, inv := range s.invites {
+		if inv.Gift() && inv.GiftBatch == batchID {
+			out = append(out, *inv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].GiftNumber < out[j].GiftNumber })
+	return out, nil
 }
 
 func (s *fakeStore) GetInvite(_ context.Context, code string) (*model.Invite, error) {

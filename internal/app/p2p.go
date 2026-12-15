@@ -2045,6 +2045,8 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		a.mu.Unlock()
 		_ = a.saveBotConfig(ctx)
 		a.showYooKassaAdmin(ctx, chatID)
+	case "gift_qty":
+		a.applyGiftQuantity(ctx, chatID, text)
 	case "inv_days":
 		ui.adminInput = ""
 		a.createInviteDays(ctx, chatID, text)

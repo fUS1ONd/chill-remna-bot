@@ -116,6 +116,7 @@ const (
 	cbBackup    = "bk"
 	cbAutoPay   = "ap"
 	cbAccess    = "acc"
+	cbGiftAdm   = "giftadm"
 	cbTorrent   = "torj"
 	cbPlans     = "pln"
 	cbPlanSquad = "plq"
@@ -129,7 +130,8 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	// может не дать, и это нужно показать всплывающей надписью.
 	removing := cq.Data == cbClose+":close"
 	giftCallback := strings.HasPrefix(cq.Data, cbGift+":")
-	if !removing && !giftCallback {
+	giftAdmCallback := strings.HasPrefix(cq.Data, cbGiftAdm+":")
+	if !removing && !giftCallback && !giftAdmCallback {
 		a.msg.AnswerCallback(ctx, cq.ID)
 	}
 	chatID := cq.From.ID
@@ -261,7 +263,11 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	case cbAccess:
 		if isAdmin {
 			a.onAccess(ctx, chatID, val)
+		} else if val == "gift" {
+			a.sendGiftDenied(ctx, chatID, "")
 		}
+	case cbGiftAdm:
+		a.onGiftAdmin(ctx, chatID, val, cq.ID)
 	case cbCBCheck:
 		a.onCBCheck(ctx, chatID, val)
 	case cbCB:

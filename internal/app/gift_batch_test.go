@@ -286,7 +286,10 @@ func TestGiftBatch_OwnerOnly(t *testing.T) {
 	}
 
 	beforeTexts := fm.textCount()
+	// Прямой вызов ввода с взведённым ожиданием мастера всё равно отказывает.
+	a.getUI(other).adminInput = "gift_qty"
 	a.handleAdminText(ctx, other, "3")
+	a.getUI(other).adminInput = ""
 	if !strings.Contains(strings.Join(fm.lastTextsFrom(beforeTexts), "\n"), "только владельцу") {
 		t.Fatalf("чужой ввод количества не получил отказ: %v", fm.lastTextsFrom(beforeTexts))
 	}

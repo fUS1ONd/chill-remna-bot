@@ -458,6 +458,9 @@ func (a *App) showAccess(ctx context.Context, chatID int64) {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "inv.btn_list"), "acc:list")})
 	}
 	rows = append(rows, []models.InlineKeyboardButton{
+		btn(i18n.T(lang, "giftadm.entry"), "acc:gift"),
+	})
+	rows = append(rows, []models.InlineKeyboardButton{
 		btn(i18n.T(lang, "btn.wl_add_id"), "usr:wladd"),
 		btn(i18n.T(lang, "btn.wl_list"), "usr:wllist"),
 	})
@@ -752,6 +755,8 @@ func (a *App) onAccess(ctx context.Context, chatID int64, val string) {
 			_ = a.store.DeleteInvite(ctx, arg)
 		}
 		a.showInvites(ctx, chatID, 0)
+	case "gift":
+		a.showGiftAdminStart(ctx, chatID, false, 0)
 	}
 }
 
