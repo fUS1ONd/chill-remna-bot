@@ -39,6 +39,8 @@ type giftActivationPanel struct {
 	nextID     int64
 	squads     []giftPanelSquad
 	squadsFail bool
+	// down — панель недоступна на любой запрос (проверка ожидания сверки).
+	down bool
 	// writeStatus — код ответа на POST/PATCH без записи (0 — записывать).
 	writeStatus int
 	// writeMode: "" — обычная запись; "drop" — записать и оборвать ответ;
@@ -97,6 +99,12 @@ func (p *giftActivationPanel) setSquadsFail(fail bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.squadsFail = fail
+}
+
+func (p *giftActivationPanel) setDown(down bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = down
 }
 
 func (p *giftActivationPanel) setWriteStatus(code int) {
@@ -313,6 +321,11 @@ func (p *giftActivationPanel) serve(t *testing.T) *httptest.Server {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if p.down {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"panel unavailable"}`))
+			return
+		}
 		path := r.URL.Path
 
 		if r.Method == http.MethodPost || r.Method == http.MethodPatch {
