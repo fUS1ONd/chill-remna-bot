@@ -166,6 +166,14 @@ type App struct {
 	// отсчитывается от события: после долгого простоя все накопленные записи
 	// оказались бы «просроченными» в первую же секунду.
 	bootAt time.Time
+	// now подменяет серверное время в проверках срока подарка; nil — time.Now.
+	now func() time.Time
+	// giftOpMu защищает отметки идущей выдачи подарка и сверки попытки:
+	// пока запрос в панель ещё выполняется, сверка не вправе признать
+	// отсутствие выдачи и освободить подарок.
+	giftOpMu        sync.Mutex
+	giftActive      map[string]int
+	giftReconciling map[string]bool
 
 	rwSeen    map[string]time.Time
 	rwSweptAt time.Time
@@ -769,6 +777,7 @@ func (a *App) Run(ctx context.Context) error {
 	a.notifyUpdated(ctx)
 	a.noticeRestored(ctx)
 	go a.noticeTrafficRollback(ctx)
+	go a.RunGiftRecovery(ctx)
 	a.resumeBroadcast(ctx)
 	a.cleanupWebhookApplyMsg(ctx)
 	a.cleanupBotPortMsg(ctx)
@@ -966,7 +975,12 @@ func (a *App) handleMessage(ctx context.Context, m *models.Message) {
 	// Ссылка-приглашение обрабатывается ДО проверки режима публичности: иначе
 	// приглашённый упрётся в «нужно приглашение» и ссылка никогда не сработает.
 	if !isAdmin && strings.HasPrefix(text, "/start ") {
-		if code, isInv := inviteParam(strings.TrimPrefix(text, "/start ")); isInv {
+		payload := strings.TrimSpace(strings.TrimPrefix(text, "/start "))
+		if a.openGiftStart(ctx, chatID, payload) {
+			a.msg.Delete(ctx, chatID, m.ID)
+			return
+		}
+		if code, isInv := inviteParam(payload); isInv {
 			if msg, ok := a.redeemInvite(ctx, chatID, code, username, firstName); msg != "" {
 				a.msg.Delete(ctx, chatID, m.ID)
 				a.send(ctx, chatID, msg)

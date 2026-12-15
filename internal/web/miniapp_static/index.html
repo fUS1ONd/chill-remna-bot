@@ -281,6 +281,9 @@ body.web .authwrap{max-width:480px;margin:0 auto}
 .authwrap .card{padding:20px}
 .authwrap .field{padding:14px 15px;font-size:15px}
 .authwrap .btn{height:50px}
+.giftcard .title{font-size:24px;line-height:1.2}
+.giftcard .giftp{margin:10px 0 0;color:var(--muted);font-size:14px;line-height:1.55}
+.mail{font-weight:bold;overflow-wrap:anywhere}
 @media(min-width:700px){
   body.web .acctgrp{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;align-items:stretch;margin-bottom:16px}
   body.web .acctgrp>.ublock,body.web .acctgrp>.pass{margin-bottom:0}
@@ -419,8 +422,58 @@ function setStoredToken(t){try{if(WEB)localStorage.setItem('cab_tok',t||'');}cat
 function clearToken(){try{if(WEB)localStorage.removeItem('cab_tok');}catch(e){}TOKEN=null;}
 function lsGet(k){try{return WEB?localStorage.getItem(k):null;}catch(e){return null;}}
 function lsSet(k,v){try{if(!WEB)return;if(v)localStorage.setItem(k,v);else localStorage.removeItem(k);}catch(e){}}
-let STATE={balanceK:0,methods:[]};
+let STATE={balanceK:0,methods:[],gift:null};
 let backFn=null; // current back handler for TG BackButton
+/* Тексты экрана открытия подарка — одобренный образец 01-entry.html. */
+var GIFT_UI={
+  title:{
+    available:'🎁 30 дней VPN в подарок',
+    checking:'Проверяем подарок…',
+    no_code:'В ссылке нет кода',
+    invalid:'Подарок не найден',
+    expired:'Срок активации истёк',
+    revoked:'Подарок отозван',
+    activated:'Подарок уже активирован'
+  },
+  available1:'256 ГБ на два устройства. Без карты и автосписаний. Обход белых списков не входит.',
+  available2:'Подарок доступен, если у вас ещё не было подписки или пробного периода. Он заменяет обычный пробный период.',
+  deadline:'Активировать до {d}. 30 дней начнутся после активации.',
+  noDeadline:'30 дней начнутся после активации.',
+  checking:'Это займёт несколько секунд.',
+  no_code:'Откройте полную ссылку из сообщения с подарком.',
+  invalid:'Проверьте, что ссылка скопирована целиком, или попросите отправить её ещё раз.',
+  expired:'Забрать подарок можно было до {d}.',
+  expiredNoDeadline:'Забрать подарок больше нельзя.',
+  revoked:'Эта ссылка больше не действует. Свяжитесь с тем, кто отправил подарок.',
+  activated:'Второй раз забрать его нельзя. Если это были вы, откройте подписку в том же аккаунте.',
+  activate:'🎁 Активировать',
+  viaTelegram:'Через Telegram',
+  enterTelegram:'Войти через Telegram',
+  viaEmail:'По почте',
+  email:'Почта',
+  password:'Пароль',
+  signIn:'Войти',
+  register:'Зарегистрироваться',
+  forgot:'Забыли пароль?',
+  webNote:'Подтвердите почту, затем нажмите «Активировать». Вход сам по себе подарок не расходует.',
+  feedbackWeb:'Дальше — подтверждение почты и возврат к подарку.',
+  feedbackTelegram:'Дальше — проверка права на подарок и выдача VPN.',
+  confirmTitle:'Подтвердите почту',
+  confirmText:'Отправили ссылку на {e}. Откройте её, чтобы вернуться к подарку.',
+  confirmNote:'30 дней начнутся только после активации.',
+  resend:'Отправить письмо ещё раз',
+  sentTitle:'Письмо отправлено',
+  sentText:'Проверьте почту {e} и папку «Спам».',
+  staleTitle:'Ссылка из письма устарела',
+  staleText:'Запросите новое письмо для {e}.',
+  staleNote:'Подарок не использован.',
+  resendNew:'Отправить новое письмо',
+  verified:'Почта подтверждена.',
+  loggedText:'Вы вошли как {e}.',
+  loggedTelegram:'Вы вошли через Telegram.',
+  termsReplace:'Подарок заменяет обычный пробный период.',
+  activatePlain:'Активировать'
+};
 // Кабинет в браузере на широком экране: меню слева и раскладка по колонкам.
 // Узкий экран и мини-апп в Telegram остаются как были.
 var DESKMQ=null;try{DESKMQ=WEB&&window.matchMedia?window.matchMedia('(min-width:960px)'):null;}catch(e){}
@@ -500,7 +553,7 @@ function renderSide(){
   if(!m.perpetual)h+=walletShown()?item('wallet',IC.wallet,'Кошелёк','openMore()',esc(rub(STATE.balanceK))+' ₽'):item('wallet',IC.dots,'Ещё','openMore()');
   else if(m.referral_on)h+=item('wallet',IC.gift,'Пригласить друга','openMore()');
   if(m.user_invites)h+=item('invites',IC.gift,'Пригласить друга','openInvites()');
-  if(sub.sub_url)h+=item('connect',IC.download,'Подключение','openConnect()');
+  if(sub.sub_url&&!(sub.gift&&sub.gift.expired))h+=item('connect',IC.download,'Подключение','openConnect()');
   h+=item('account',IC.users,'Аккаунт','openAccount()');
   if(m.support_url||m.group_url){
     h+='<div class="ssep"></div>';
@@ -602,10 +655,16 @@ function devicesBlock(s){
   });
   return h+'</div>';
 }
-function gbText(b){
+function gbNum(b){
   var gb=(Number(b)||0)/1073741824;
   var s=gb.toFixed(1);
-  return (s.slice(-2)==='.0'?s.slice(0,-2):s)+' ГБ';
+  return s.slice(-2)==='.0'?s.slice(0,-2):s;
+}
+function gbText(b){return gbNum(b)+' ГБ';}
+function giftUntilText(s){return s.gift_until||s.expire_at||'';}
+function giftDevicesText(s){
+  if(!s.devices_ok)return '';
+  return s.has_limit?((Number(s.devices_used)||0)+' из '+s.device_limit):String(Number(s.devices_used)||0);
 }
 // Add-on ("доп-сервер") state: its nodes are merged into the same subscription
 // link, so its traffic must be visible here too — otherwise running out shows up
@@ -653,11 +712,39 @@ function passHTML(sub){
       '</div></div>';
     return pass;
 }
+function giftMode(){return !!(STATE.gift&&(STATE.gift.active||STATE.gift.expired));}
+function giftSubHTML(sub){
+  var g=sub.gift||{};
+  if(g.expired){
+    return '<div class="card hero"><div class="top"><span class="status">'+IC.gift+' 🎁 Подарок</span><span class="status" style="color:var(--muted)"><span class="dot off"></span>Завершён</span></div>'+
+      '<div class="title">30 дней подарка прошли</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">VPN отключён с '+esc(g.until_date||shortDate(sub.expire_ts))+' Выберите тариф, чтобы снова подключиться.</div>'+
+      '<div class="hint">Вход в аккаунт сохранён.</div>'+
+      '<button class="btn" style="margin-top:14px" onclick="openPlans()">'+IC.tag+'Выбрать тариф</button>'+
+      '<div class="hint">Приглашать друзей можно после первой покупки подписки.</div></div>';
+  }
+  var days=g.remaining_days||0;
+  var tu=Number(sub.traffic_used)||0,tl=Number(sub.traffic_limit)||0;
+  var pct=tl>0?Math.min(100,Math.round(tu*100/tl)):0;
+  var dt=devicesText(sub);
+  var h='<div class="card hero"><div class="top"><span class="status">'+IC.gift+' 🎁 Подарок</span><span class="status" style="color:var(--good)"><span class="dot"></span>Активен</span></div>'+
+    '<div class="title">'+days+' '+daysWord(days)+' осталось</div>'+
+    '<div class="until">'+IC.life+'До '+esc(g.until_date||shortDate(sub.expire_ts))+'</div>'+
+    '<div class="metric"><span class="l">'+IC.bolt+'Использовано</span><b>'+esc(gbText(tu))+(tl>0?' из '+esc(gbText(tl)):'')+'</b></div>'+
+    (tl>0?'<div class="tbar"><i style="width:'+pct+'%"></i></div>':'');
+  if(dt!==null)h+='<div class="metric"><span class="l">'+IC.device+'Устройства</span><b>'+esc(dt.replace(' / ',' из '))+'</b></div>';
+  h+='<div class="hint">Обычные серверы без обхода белых списков.</div>';
+  if(sub.sub_url)h+='<button class="btn" style="margin-top:14px" onclick="openConnect()">'+IC.download+'Подключить VPN</button>';
+  h+='<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+IC.tag+'Выбрать тариф</button>'+
+    '<div class="hint">Приглашать друзей можно после первой покупки подписки.</div></div>';
+  return h;
+}
 function render(me,menu,sub,plans){
   // Тариф, открытый по ссылке, витрина не показывает — держим его до перезагрузки.
   var fresh=((plans&&plans.plans)||[]).concat(((plans&&plans.traffic)||[]).filter(function(p){return !webStarsOnly((p.durations||[])[0]);}));
   var extra=(STATE.plans||[]).filter(function(p){return p.link&&!fresh.some(function(q){return q.code===p.code;});});
   STATE.plans=fresh.concat(extra);
+  STATE.gift=(plans&&plans.gift)||null;
   STATE.plansNotice=(plans&&plans.notice)||'';
   STATE.sub=sub||{};
   // Согласие на входе: тот же гейт, что в чате — до «Принимаю» экран один.
@@ -668,12 +755,15 @@ function render(me,menu,sub,plans){
   if(WEB){var who=STATE.me_email||STATE.me_name||'Аккаунт';var ini=(String(who).trim().charAt(0)||'?').toUpperCase();ub='<div class="ublock"><div class="uava" data-ava>'+avaHTML(ini)+'</div><div class="uinfo"><div class="uname">'+esc(who)+'</div><div class="usub">'+(STATE.me_email?'email-аккаунт':'Telegram')+'</div></div><button class="btn sec ulogout" onclick="cabLogout()">Выйти</button></div>';}
   let h='<div class="stagger">';
   h+=verifyBanner();
-  if(sub.active){
+  if(sub.gift&&(sub.gift.active||sub.gift.expired)){
+    h+='<div class="acctgrp">'+ub+giftSubHTML(sub)+'</div>';
+  }else if(sub.active){
     var pass=passHTML(sub);
     h+='<div class="acctgrp">'+ub+pass+'</div>';
     if(sub.sub_url)h+='<div class="card"><div class="linkbox" style="margin-top:0"><div class="lab">Ссылка подписки</div><div class="mono">'+esc(sub.sub_url)+'</div></div></div>';
     if(sub.sub_url){h+='<div class="btnrow"><button class="btn" onclick="openConnect()">'+IC.download+'Подключить</button>'+
       '<button class="btn sec" onclick="copy(\''+jsq(sub.sub_url)+'\')">'+IC.copy+'Скопировать ссылку</button></div>';}
+    h+=trafficCard(sub);
     h+=devicesBlock(sub);
     h+='<button class="btn sec" onclick="askResetDevices(this)">'+IC.device+'Сбросить устройства</button>';
     h+=autoPayBlock();
@@ -717,7 +807,9 @@ function render(me,menu,sub,plans){
 // ссылка подписки и автопродление, ниже тарифы карточками.
 function renderHomeDesk(menu,sub){
   var h='<div class="stagger">'+verifyBanner();
-  if(sub.active){
+  if(sub.gift&&(sub.gift.active||sub.gift.expired)){
+    h+='<div class="dgrid"><div class="c12">'+giftSubHTML(sub)+'</div></div>';
+  }else if(sub.active){
     var right='';
     if(sub.sub_url)right+='<div class="card"><div class="lab2">Ссылка подписки</div><div class="lrow"><div class="mono">'+esc(sub.sub_url)+'</div>'+
       '<button class="icbtn" title="Скопировать" aria-label="Скопировать ссылку" onclick="copy(\''+jsq(sub.sub_url)+'\')">'+IC.copy+'</button></div>'+
@@ -812,12 +904,43 @@ function openRenew(){
 }
 function openPlans(){
   haptic('tap');PAGE='plans';
+  if(giftMode()&&STATE.plans.some(function(p){return !isTraffic(p);})){renderGiftStorefront();return;}
   if(STATE.plans.length===1){openPlan(STATE.plans[0].code);return;}
   var h='<div class="stagger">';
   if(STATE.plans.length)h+=plansGridHTML();
   else h+='<div class="card"><div class="hint center">'+esc(STATE.plansNotice||'Тарифов пока нет')+'</div></div>';
   h+=promoCard();
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
+  view(h,boot);
+}
+function giftLine(d){
+  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' ГБ'):'Безлимит';
+  var dv=(d&&d.devices>0)?(d.devices+' '+plural(d.devices,'устройство','устройства','устройств')):(d&&d.devices_unlim?'без лимита устройств':'');
+  return dv?gb+' · '+dv:gb;
+}
+function giftNewLine(d){
+  var tr=(d&&d.traffic_gb>0)?(d.traffic_gb+' ГБ нового трафика'):'Безлимитный трафик';
+  var n=(d&&d.devices>0)?d.devices:0;
+  var dv=n>0?('до '+n+' '+((n%10===1&&n%100!==11)?'устройства':'устройств')):(d&&d.devices_unlim?'без лимита устройств':'');
+  return dv?tr+' · '+dv:tr;
+}
+function giftTermsFor(d){var t=(d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';if(!t&&STATE.gift&&STATE.gift.expired)t='Сразу после оплаты заработает VPN с обходом белых списков.';return t;}
+function renderGiftStorefront(){
+  var g=STATE.gift||{},terms=g.terms||'';
+  if(!terms){STATE.plans.forEach(function(p){var d=(p.durations||[])[0];if(!terms&&d)terms=giftTermsFor(d);});}
+  if(!terms&&g.expired)terms='Сразу после оплаты заработает VPN с обходом белых списков.';
+  var h='<div class="stagger"><div class="h1" style="margin-top:8px">Выберите тариф</div>'+
+    '<div class="hint">'+esc(terms)+'</div><div class="hint">После оплаты вы получите полный пакет трафика.</div>'+
+    '<div class="pgrid">';
+  STATE.plans.forEach(function(p){
+    if(isTraffic(p))return;
+    var ds=p.durations||[];if(!ds.length)return;
+    var d=ds[0];for(var i=0;i<ds.length;i++)if(ds[i].preferred){d=ds[i];break;}
+    h+='<div class="pcard'+(p.own?' own':'')+'" onclick="openPlan(\''+jsq(p.code)+'\')">'+
+      '<div class="pn">'+esc(planTitle(p))+'</div>'+
+      '<div class="ps">'+esc(giftLine(d))+'</div><div class="pp">'+esc(priceLab(d))+'</div></div>';
+  });
+  h+='</div><button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
   view(h,boot);
 }
 
@@ -966,6 +1089,10 @@ function openPlan(code,renew){
     '<div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Тариф</span>'+IC.bolt+'</div>'+
     '<div class="title">'+esc(planTitle(p))+'</div>'+
     (p.description?'<div class="hint" style="margin-top:4px">'+esc(p.description)+'</div>':'')+'</div>';
+  if(giftMode()&&!isTraffic(p)){
+    var gd=(p.durations||[])[0];
+    h+='<div class="card"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(gd))+'</div><div class="hint">После оплаты вы получите полный пакет трафика.</div></div>';
+  }
   // Условия своего тарифа поменялись с прошлой покупки — сказать до оплаты.
   if(renew&&p.own&&STATE.menu&&STATE.menu.renew_note)h+='<div class="card"><div class="hint">'+esc(STATE.menu.renew_note)+'</div></div>';
   if(p.addsub_name){
@@ -1024,10 +1151,11 @@ function buyPlan(code,months){
   var p=planByCode(code),d=durByMonths(p,months);
   if(!p||!d){boot();return;}
   var methods=payMethods(p,d);
-  if(!methods.length){toast('Оплата временно недоступна. Попробуйте через бота.','err');return;}
+  if(!(giftMode()&&!isTraffic(p))&&!methods.length){toast('Оплата временно недоступна. Попробуйте через бота.','err');return;}
   // Согласие с документами: тот же гейт, что в чате (сервер всё равно откажет
   // в счёте, поэтому спрашиваем до выбора способа).
   if(STATE.menu&&STATE.menu.legal_accept&&legalDocs().length){legalGate(code,months);return;}
+  if(giftMode()&&!isTraffic(p)){renderGiftConfirm(code,months,p,d);return;}
   var label=priceLab(d);
   var h='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Оформление</span>'+IC.bolt+'</div>'+
     '<div class="payhead"><div class="title">'+esc(planTitle(p))+' · '+termWord(months)+'</div><div class="bigprice">'+esc(label.trim())+'</div></div></div>';
@@ -1076,6 +1204,63 @@ function buyPlan(code,months){
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="'+(STATE.plans.length>1?'openPlan(\''+jsq(code)+'\')':'boot()')+'">← Назад</button></div>';
   view(h,STATE.plans.length>1?function(){openPlan(code);}:boot);
 }
+function renderGiftConfirm(code,months,p,d){
+  var terms=giftTermsFor(d),bal=STATE.balanceK||0;
+  var h='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Оплата</span>'+IC.bolt+'</div>'+
+    '<div class="title">Проверьте покупку</div></div>'+
+    '<div class="card"><div class="frow"><span class="l">Тариф</span><b>«'+esc(planTitle(p))+'»</b></div>'+
+    '<div class="frow"><span class="l">Срок</span><b>'+esc(termWord(months))+'</b></div>'+
+    '<div class="frow"><span class="l">Действует до</span><b>'+esc(d.gift_final_date||'')+'</b></div>'+
+    '<div class="frow"><span class="l">К оплате</span><b>'+esc(priceLab(d))+'</b></div>'+
+    '<div class="hint" style="margin-top:10px">'+esc(terms)+'</div>'+
+    '<div class="hint" style="color:var(--text)">'+esc(giftNewLine(d))+'</div>'+
+    '<div class="hint">На балансе '+esc(rub(bal))+' ₽</div>'+
+    (d.balance_ok!==false?'<button class="btn" style="margin-top:14px" onclick="pay(\''+jsq(code)+'\','+months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">Оплатить с баланса · '+esc(priceLab(d))+'</button>':'')+'</div>';
+  var methods=payMethods(p,d).filter(function(m){return m!=='balance';});
+  if(methods.length){
+    h+='<div class="sec-title">Способ оплаты</div>';
+    if(DESK)h+='<div class="paygrid">';
+    methods.forEach(function(m){
+      if(DESK)h+='<div class="pcell">';
+      h+='<button class="btn sec paym" onclick="pay(\''+jsq(code)+'\','+months+',\''+m+'\',this,\''+jsq(String(d.price||''))+'\')">'+payBody(m,METHOD_LABELS[m]||m,'')+'</button>';
+      if(DESK)h+='</div>';
+    });
+    if(DESK)h+='</div>';
+  }
+  if(STATE.menu&&STATE.menu.legal_on_pay&&legalDocs().length){
+    STATE.legalBack=function(){buyPlan(code,months);};
+    h+='<div class="hint" style="margin-top:12px">Оплачивая, вы принимаете '+legalLinks()+'.</div>';
+  }
+  h+='<button class="btn ghost back" style="margin-top:16px" onclick="openPlans()">← Назад к тарифам</button></div>';
+  view(h,openPlans);
+}
+function renderGiftResult(kind,u,code,months){
+  var h='<div class="stagger"><div class="card center" style="margin-top:18px">';
+  if(kind==='ok'){
+    STATE.gift=null;
+    var days=u.gift_days||0;
+    var okNote=(u.gift_expired||days<1)?'Обход белых списков уже доступен.':'Обход белых списков уже доступен. Все '+days+' '+plural(days,'день','дня','дней')+' подарка сохранены.';
+    h+='<div class="title">✅ Тариф подключён</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">«'+esc(u.plan_name)+'» действует до '+esc(u.final_date)+'.</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(okNote)+'</div>'+
+      '<div class="hint">С баланса списано '+esc(rub(u.cost_kopecks))+' ₽. Осталось '+esc(rub(u.balance_kopecks))+' ₽.</div>'+
+      '<button class="btn" style="margin-top:14px" onclick="boot()">Подключить VPN</button></div></div>';
+  }else if(kind==='short'){
+    h+='<div class="title">Не хватает '+esc(rub(u.shortfall_kopecks))+' ₽</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">На балансе '+esc(rub(u.balance_kopecks))+' ₽. Тариф «'+esc(u.plan_name)+'» стоит '+esc(rub(u.cost_kopecks))+' ₽.</div>'+
+      '<div class="hint">Пополнение само по себе не подключает тариф.</div>'+
+      (topupOn()?'<button class="btn" style="margin-top:14px" onclick="openMore()">Пополнить баланс</button>':'')+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">Назад к тарифам</button></div></div>';
+  }else{
+    var failedBody=u.gift_expired?'Деньги не списаны. Можно попробовать ещё раз.':'Деньги не списаны. Подарок продолжает действовать до '+esc(u.gift_until_short||'')+'.';
+    h+='<div class="title">Оплата не прошла</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">'+failedBody+'</div>'+
+      '<button class="btn" style="margin-top:14px" onclick="giftRetryCheckout(\''+jsq(code)+'\','+months+')">Попробовать снова</button>'+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">Назад к тарифам</button></div></div>';
+  }
+  view(h,null);
+}
+function giftRetryCheckout(code,months){buyPlan(code,months);}
 async function openTraffic(){
   haptic('tap');PAGE='plans';skSimple();setBack(boot);
   var r;try{r=await api('/api/miniapp/traffic');}catch(e){toast('Ошибка: '+e.message,'err');boot();return;}
@@ -1171,9 +1356,24 @@ function payTab(){if(!WEB)return null;try{var w=window.open('','_blank');if(w){t
 function payTabGo(w,u){if(!w||w.closed||!/^(https?:|tg:)/i.test(String(u||'')))return false;try{w.location.href=u;return true;}catch(e){return false;}}
 async function pay(plan,months,method,el,shownPrice,pack){
   haptic('tap');busy(el,true);
+  var pObj=planByCode(plan);
+  var giftBal=!!(method==='balance'&&giftMode()&&!pack&&!(pObj&&isTraffic(pObj)));
   var tab=(method==='balance'||method==='p2p')?null:payTab();
+  if(giftBal){view('<div class="stagger"><div class="card center" style="margin-top:18px"><div class="title">Проверяем оплату…</div><div class="hint">Повторно платить не нужно.</div></div></div>',null);}
   // p2p_inapp: реквизиты перевода и чек принимаются прямо здесь, а не в чате.
   try{const r=await post('/api/miniapp/checkout',{plan:plan,months:months,method:method,price:shownPrice||'',p2p_inapp:true,pack:pack||''});
+    if(giftBal&&r.upgrade){
+      if(r.upgrade.ok){haptic('ok');renderGiftResult('ok',r.upgrade,plan,months);}
+      else if(r.upgrade.insufficient){haptic('err');renderGiftResult('short',r.upgrade,plan,months);}
+      else if(r.upgrade.failed){haptic('err');renderGiftResult('failed',r.upgrade,plan,months);}
+      else{toast(r.error||'Не удалось оплатить','err');giftRetryCheckout(plan,months);}
+      return;
+    }
+    if(giftBal&&!(r.ok&&(r.sub_url||r.done))){
+      toast(r.error||'Не удалось оплатить','err');
+      giftRetryCheckout(plan,months);
+      return;
+    }
     if(r.ok&&r.pay_url&&payTabGo(tab,r.pay_url)){tab=null;openWait(r.pay_url,r.issued_at);return;}
     if(r.ok&&(r.sub_url||r.done)){haptic('ok');if(r.message)toast(r.message,'ok');boot();return;}
     if(r.ok&&r.p2p_card){if(r.message)toast(r.message,'ok');renderP2PCard(r.p2p_card,r.p2p_amount,r.p2p_req_id,r.p2p_topup);return;}
@@ -1186,7 +1386,7 @@ async function pay(plan,months,method,el,shownPrice,pack){
     }
     if(r.redirect){toast(r.message||'Этот способ оплаты доступен в боте','ok');if(tg&&tg.close)setTimeout(function(){try{tg.close();}catch(e){}},2200);return;}
     haptic('err');toast(r.error||'Не удалось оплатить','err');
-  }catch(e){haptic('err');toast('Ошибка: '+e.message,'err');}
+  }catch(e){haptic('err');toast('Ошибка: '+e.message,'err');if(giftBal)giftRetryCheckout(plan,months);}
   finally{payTabDrop(tab);busy(el,false);}
 }
 
@@ -1275,6 +1475,35 @@ async function openInvites(d){
     haptic('tap');skSimple();setBack(boot);
     try{d=await api('/api/miniapp/invites');}
     catch(e){if(e.denied){renderDenied(e.message);return;}view('<div class="card err">Не удалось загрузить: '+esc(e.message)+'</div>',boot);return;}
+  }
+  // Ограничение акции подарка: создание новых приглашений закрыто до первой
+  // покупки подписки, но старые приглашения остаются в списке и отзываются.
+  if(d.not_created){
+    var lt=d.lock_message||d.error||'Чтобы приглашать друзей, купите подписку. Можно оплатить с баланса.';
+    var nh='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status">'+IC.gift+' Приглашения</span></div>'+
+      '<div class="title">Приглашение не создано</div>'+
+      '<div class="hint" style="margin-top:8px">'+esc(lt)+'</div></div>'+
+      '<button class="btn" style="margin-top:12px" onclick="openInvites()">'+IC.users+'Мои приглашения</button>'+
+      '<button class="btn sec" style="margin-top:10px" onclick="openPlans()">'+IC.tag+'Выбрать тариф</button>'+
+      '<button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
+    view(nh,boot);return;
+  }
+  if(d.allowed&&d.locked){
+    var lockText=d.lock_message||'Чтобы приглашать друзей, купите подписку. Можно оплатить с баланса.';
+    STATE.invites=d.invites||[];
+    var left='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status">'+IC.gift+' Приглашения</span></div>'+
+      '<div class="title">'+(STATE.invites.length?'Приглашения':'Приглашений пока нет')+'</div>'+
+      '<div class="hint" style="margin-top:8px">'+esc(lockText)+'</div></div>';
+    STATE.invites.forEach(function(x,i){
+      left+='<div class="card" style="margin-top:10px"><div class="mono">'+esc(x.link||x.cabinet_link||x.code)+'</div>'+
+        '<div class="hint" style="margin-top:8px">Действует до '+esc(x.expire_at)+'</div>';
+      if(!WEB&&x.share_url)left+='<button class="btn" style="margin-top:10px" onclick="openSmart(STATE.invites['+i+'].share_url)">'+IC.users+'Поделиться</button>';
+      else left+='<button class="btn" style="margin-top:10px" onclick="copy(STATE.invites['+i+'].share_text)">'+IC.copy+'Скопировать</button>';
+      left+='<button class="btn sec" style="margin-top:8px" onclick="inviteRevoke(STATE.invites['+i+'].code,this)">🚫 Отозвать</button></div>';
+    });
+    left+='<button class="btn" style="margin-top:12px" onclick="openPlans()">'+IC.tag+'Выбрать тариф</button>'+
+      '<button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
+    view(left,boot);return;
   }
   var h='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status">'+IC.gift+' Пригласить друга</span></div>'+
     '<div class="hint" style="margin-top:8px">Бот закрытый: друг войдёт только по вашему приглашению.</div></div>';
@@ -1605,11 +1834,39 @@ async function openAccount(){
     h+='<div class="card"><div class="hint">Подтверждение открывает оплату, пополнение и промокоды.</div>'+
       '<button class="btn" style="margin-top:10px" onclick="resendVerify(this)">Отправить письмо ещё раз</button></div>';
   }
+  var bs=STATE.bindState||'idle';
   if(!a.tg_linked){
-    h+='<div class="sec-title">'+IC.bolt+'Привязать Telegram</div><div class="card">'+
-      '<div class="hint">После привязки в кабинет можно будет входить кнопкой Telegram, а бот в чате станет показывать эту же подписку. Ссылка подписки не изменится.</div>'+
-      '<div class="hint" style="margin-top:6px">Привязка возможна, только если у этого Telegram ещё нет аккаунта в боте.</div>'+
-      '<div class="tgwrap" style="margin-top:12px"><div id="tgbind"></div></div></div>';
+    if(bs==='waiting'){
+      h+='<div class="sec-title">'+IC.bolt+'Ждём подтверждения</div><div class="card">'+
+        '<div class="hint" style="margin-top:0">Подтвердите привязку в Telegram. Подписка в кабинете продолжает работать.</div>'+
+        '<button class="btn sec" style="margin-top:12px" onclick="bindCancel()">Отменить</button></div>';
+    }else if(bs==='error'){
+      h+='<div class="sec-title">'+IC.bolt+'Привязать Telegram</div><div class="card">'+
+        '<b>Telegram не привязан</b>'+
+        '<div class="hint">Подписка осталась в кабинете. Попробуйте привязать Telegram ещё раз.</div>'+
+        '<div class="btnrow"><button class="btn" onclick="bindRetry()">Попробовать снова</button>'+
+        '<button class="btn sec" onclick="openMySub()">Моя подписка</button></div></div>';
+    }else{
+      h+='<div class="sec-title">'+IC.bolt+'Привязать Telegram</div><div class="card">'+
+        '<div class="hint" style="margin-top:0">В боте появится ваша подписка. Ссылка для подключения останется прежней.</div>'+
+        '<div class="hint" style="margin-top:6px">Привязка возможна, только если у этого Telegram ещё нет аккаунта в боте.</div>'+
+        '<div class="tgwrap" style="margin-top:12px"><div id="tgbind"></div></div></div>';
+    }
+  }else if(bs==='done'){
+    var doneSub='';
+    var s=STATE.sub||{};
+    if(s.active){
+      doneSub+='<div class="hint" style="margin-top:8px">До '+esc(giftUntilText(s))+'</div>';
+      if(s.traffic_ok){
+        var used=Number(s.traffic_used)||0,lim=Number(s.traffic_limit)||0;
+        doneSub+='<div class="hint">'+esc(lim>0?'Осталось '+gbNum(Math.max(0,lim-used))+' из '+gbNum(lim)+' ГБ':'Безлимит')+'</div>';
+      }
+      var bd=giftDevicesText(s);
+      if(bd!=='')doneSub+='<div class="hint">'+esc('Подключено устройств — '+bd)+'</div>';
+      if(s.gift&&s.gift.active)doneSub+='<div class="hint">Обычные серверы без обхода белых списков.</div>';
+    }
+    h+='<div class="sec-title">'+IC.bolt+'Telegram</div><div class="card"><b>Telegram привязан</b>'+doneSub+
+      '<button class="btn" style="margin-top:12px" onclick="openConnect()">'+IC.download+'Подключить VPN</button></div>';
   }
   var hl=h;h='';
   if(a.has_password){
@@ -1625,7 +1882,7 @@ async function openAccount(){
   h=deskSplit(hl,h);
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="openMore()">← Назад</button></div>';
   view(h,openMore);
-  if(!a.tg_linked)mountTGWidget('tgbind','onTGBind','Привязать Telegram');
+  if(!a.tg_linked&&bs==='idle')mountTGWidget('tgbind','onTGBind','Привязать Telegram');
 }
 // mountTGWidget ставит кнопку входа Telegram. Мест два — вход и привязка;
 // fn — имя обработчика, он получает тело запроса на сервер. Способ входа
@@ -1668,11 +1925,28 @@ function mountTGWidget(elID,fn,label){
   if(TG_CFG){put(TG_CFG);return;}
   api('/api/cabinet/config').then(function(c){TG_CFG=c;put(c);},function(){});
 }
-window.onTGBind=function(body){
-  post('/api/cabinet/tg/bind',body).then(function(r){
-    if(r&&r.token){TOKEN=r.token;setStoredToken(r.token);haptic('ok');toast('Telegram привязан','ok');STATE.acct=null;boot();return;}
+function bindCancel(){haptic('tap');STATE.bindState='idle';openAccount();}
+function bindRetry(){haptic('tap');STATE.bindState='idle';openAccount();}
+function openMySub(){boot();}
+window.onTGBind=async function(body){
+  STATE.bindState='waiting';
+  if(PAGE==='account')openAccount();
+  try{
+    var r=await post('/api/cabinet/tg/bind',body);
+    if(r&&r.token){
+      TOKEN=r.token;setStoredToken(r.token);haptic('ok');toast('Telegram привязан','ok');
+      STATE.acct=null;STATE.bindState='done';
+      boot().then(function(){if(TOKEN)openAccount();});
+      return;
+    }
+    if(STATE.bindState!=='waiting')return;
+    STATE.bindState='error';if(PAGE==='account')openAccount();
     toast('Не удалось привязать','err');
-  }).catch(function(e){haptic('err');toast(e.message||'Не удалось привязать','err');});
+  }catch(e){
+    if(STATE.bindState!=='waiting')return;
+    STATE.bindState='error';if(PAGE==='account')openAccount();
+    haptic('err');toast(e.message||'Не удалось привязать','err');
+  }
 };
 async function changePass(el){
   var o=document.getElementById('pwOld'),n=document.getElementById('pwNew'),n2=document.getElementById('pwNew2');
@@ -1702,8 +1976,8 @@ function dropQuery(){
 }
 async function runVerifyLink(tok){
   dropQuery();
-  try{await post('/api/cabinet/email/verify',{token:tok});toast('Адрес подтверждён','ok');}
-  catch(e){toast(e.message||'Ссылка недействительна','err');}
+  try{await post('/api/cabinet/email/verify',{token:tok});STATE.giftJustVerified=true;toast('Адрес подтверждён','ok');}
+  catch(e){STATE.giftVerifyError=true;toast(e.message||'Ссылка недействительна','err');}
   STATE.acct=null;
 }
 function openReset(tok){
@@ -1764,7 +2038,7 @@ async function renderLogin(){
   if(NOFX)app.innerHTML='<div class="authwrap"><div class="sk sk-hero" style="height:118px"></div><div class="sk sk-row" style="height:320px"></div></div>';
   setBack(null);
   balchip.style.display='none';balchip.innerHTML='';
-  STATE={balanceK:0,methods:[]};
+  STATE={balanceK:0,methods:[],gift:null};
   var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
   // Чат, показанный вошедшему, на экране входа не остаётся: чужой скрипт со
   // страницы не снять, поэтому она загружается заново.
@@ -1795,15 +2069,158 @@ async function cabEmail(path,el){
   var email=cabVal('lemail'),pass=cabVal('lpass');
   if(!email||!pass){toast('Заполните email и пароль','err');return;}
   haptic('tap');busy(el,true);
-  // Регистрация несёт параметр ссылки: по нему новичок привязывается к
-  // пригласившему (вход его не использует).
-  var body={email:email,password:pass};if(path.indexOf('/register')>0){var st=serverStart(lsGet('cab_start'));if(st)body.start=st;}
+  // Вход и регистрация несут параметр ссылки: по нему новичок привязывается к
+  // пригласившему, а существующий pending-аккаунт по подарку попадает в
+  // ограниченный путь.
+  var body={email:email,password:pass};var st=serverStart(lsGet('cab_start'));if(st)body.start=st;
   try{var r=await post(path,body);if(r&&r.token){TOKEN=r.token;setStoredToken(r.token);boot();return;}toast('Не удалось','err');}
   catch(e){toast(e.message||'Ошибка','err');}
   busy(el,false);
 }
 function cabLogin(el){cabEmail('/api/cabinet/auth/login',el);}
 function cabRegister(el){cabEmail('/api/cabinet/auth/register',el);}
+
+/* ---- экран открытия подарка (общий для Telegram и кабинета) ---- */
+function giftCardHTML(state,deadline){
+  var title=GIFT_UI.title[state]||GIFT_UI.title.invalid;
+  var h='<div class="card hero glow authcard giftcard"><div class="top"><span class="status">'+IC.gift+' Подарок</span></div>'+
+    '<div class="title">'+esc(title)+'</div>';
+  if(state==='available'){
+    h+='<p class="giftp">'+esc(GIFT_UI.available1)+'</p><p class="giftp">'+esc(GIFT_UI.available2)+'</p>'+
+      '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+  }else if(state==='expired'){
+    h+='<p class="giftp">'+esc(deadline?GIFT_UI.expired.replace('{d}',deadline):GIFT_UI.expiredNoDeadline)+'</p>';
+  }else{
+    h+='<p class="giftp">'+esc(GIFT_UI[state]||GIFT_UI.invalid)+'</p>';
+  }
+  return h+'</div>';
+}
+function giftStateCard(title,body,action){
+  return '<div class="card hero glow authcard giftcard"><div class="top"><span class="status">'+IC.gift+' Подарок</span></div>'+
+    '<div class="title">'+esc(title)+'</div>'+body+(action||'')+'</div>';
+}
+function giftMailLine(tpl,email){
+  return String(tpl||'').replace('{e}',function(){return '<span class="mail">'+esc(email||'')+'</span>';});
+}
+function giftTermsHTML(deadline){
+  return '<p class="giftp">'+esc(GIFT_UI.available1)+'</p>'+
+    '<p class="giftp">'+esc(GIFT_UI.termsReplace)+'</p>'+
+    '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+}
+async function renderGiftScreen(dto,code){
+  var state=(dto&&dto.state)||'invalid';
+  var deadline=(dto&&dto.deadline)||STATE.giftDeadline||'';
+  if(dto&&dto.deadline)STATE.giftDeadline=dto.deadline;
+  var outcome=(dto&&dto.outcome)||'';
+  if(!outcome&&dto&&!dto.loading&&state==='checking'&&TOKEN)outcome='checking';
+  var outcomeHTML=outcome?giftOutcomeHTML({outcome:outcome,until:(dto&&dto.until)||'',deadline:deadline}):'';
+  PAGE=null;
+  setBack(null);
+  balchip.style.display='none';balchip.innerHTML='';
+  var acct=null;
+  if(!outcomeHTML&&WEB&&TOKEN&&state==='available'){
+    try{acct=await api('/api/cabinet/account');STATE.acct=acct;}
+    catch(e){if(e&&e.status===401){clearToken();}}
+  }
+  var h='<div class="stagger"><div class="authwrap">';
+  if(outcomeHTML){
+    h+=outcomeHTML;
+  }else if(WEB&&state==='available'&&TOKEN&&acct){
+    var email=acct.email||'';
+    var tgOnly=!!(acct.tg_linked&&!acct.email);
+    var just=!!STATE.giftJustVerified;STATE.giftJustVerified=false;
+    if(!tgOnly&&!acct.email_verified){
+      if(STATE.giftVerifyError){
+        h+=giftStateCard(GIFT_UI.staleTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.staleText,email)+'</p>'+
+          '<p class="giftp muted" style="font-size:12.5px">'+esc(GIFT_UI.staleNote)+'</p>',
+          '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resendNew)+'</button>');
+      }else if(STATE.giftMailSent){
+        h+=giftStateCard(GIFT_UI.sentTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.sentText,email)+'</p>','');
+      }else{
+        h+=giftStateCard(GIFT_UI.confirmTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.confirmText,email)+'</p>'+
+          '<p class="giftp muted" style="font-size:12.5px">'+esc(GIFT_UI.confirmNote)+'</p>',
+          '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resend)+'</button>');
+      }
+    }else{
+      var intro=tgOnly?'<p class="giftp">'+esc(GIFT_UI.loggedTelegram)+'</p>':
+        (just?'<p class="giftp">'+esc(GIFT_UI.verified)+'</p>':'<p class="giftp">'+giftMailLine(GIFT_UI.loggedText,email)+'</p>');
+      h+=giftStateCard(GIFT_UI.title.available,
+        intro+
+        giftTermsHTML(deadline)+
+        '<button class="btn" style="margin-top:12px" onclick="giftActivate(this)">'+esc(GIFT_UI.activatePlain)+'</button>'+
+        '<div id="giftFeedback" class="hint center"></div>','');
+    }
+  }else if(state==='available'){
+    h+=giftCardHTML(state,deadline);
+    if(!TOKEN){
+      h+='<div class="sec-title">'+IC.bolt+esc(GIFT_UI.viaTelegram)+'</div><div class="tgwrap"><div id="tglogin"></div></div>'+
+        '<div class="sec-title">'+IC.tag+esc(GIFT_UI.viaEmail)+'</div><div class="card">'+
+        '<input id="lemail" class="field" type="email" placeholder="'+esc(GIFT_UI.email)+'" autocomplete="email">'+
+        '<input id="lpass" class="field" style="margin-top:10px" type="password" placeholder="'+esc(GIFT_UI.password)+'" autocomplete="current-password">'+
+        '<button class="btn" style="margin-top:10px" onclick="cabLogin(this)">'+IC.check+esc(GIFT_UI.signIn)+'</button>'+
+        '<button class="btn sec" style="margin-top:10px" onclick="cabRegister(this)">'+IC.plus+esc(GIFT_UI.register)+'</button>'+
+        '<button class="btn ghost" style="margin-top:10px" onclick="openForgot()">'+esc(GIFT_UI.forgot)+'</button>'+
+        '<div class="hint" style="margin-top:8px;font-size:12px">'+esc(GIFT_UI.webNote)+'</div></div>';
+    }else{
+      h+='<button class="btn" style="margin-top:12px" onclick="giftWebNext(this)">'+esc(GIFT_UI.activate)+'</button>'+
+        '<div id="giftFeedback" class="hint center"></div>';
+    }
+  }else{
+    h+=giftCardHTML(state,deadline);
+  }
+  h+='</div></div>';
+  NOFX=true;
+  view(h,null);
+  if(!outcomeHTML&&state==='available'&&!TOKEN){
+    var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
+    if(!document.getElementById('lemail'))return;
+    mountChat(cfg.chat_src);
+    TG_CFG=cfg;
+    if(cfg.client_id||cfg.bot_username)mountTGWidget('tglogin','onTGAuth',GIFT_UI.enterTelegram);
+  }
+}
+function giftWebNext(el){
+  var f=document.getElementById('giftFeedback');
+  if(f)f.textContent=TOKEN?GIFT_UI.feedbackTelegram:GIFT_UI.feedbackWeb;
+}
+async function giftResend(el){
+  haptic('tap');busy(el,true);
+  try{
+    await post('/api/cabinet/email/verify/send',{});
+    STATE.giftMailSent=true;STATE.giftVerifyError=false;
+    await renderGiftScreen({state:'available'},STATE.giftCode);
+  }catch(e){haptic('err');toast(e.message||'Не удалось отправить','err');busy(el,false);}
+}
+async function giftActivate(el,statusCheck){
+  haptic('tap');busy(el,true);
+  await renderGiftScreen({state:'checking',outcome:statusCheck?'status_checking':'activating'},STATE.giftCode);
+  try{
+    var r=await post('/api/cabinet/gift/activate',{code:STATE.giftCode||''});
+    STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
+    if(r&&!r.outcome&&r.state&&r.state!=='available')r.outcome=r.state;
+    if(r&&(r.outcome==='gift_activated'||r.outcome==='already_owned')){
+      lsSet('cab_start',null);
+    }
+    await renderGiftScreen(r||{state:'invalid'},STATE.giftCode);
+  }catch(e){
+    haptic('err');
+    if(e&&e.status===403&&/почт/i.test(e.message||'')){
+      STATE.acct=null;STATE.giftJustVerified=false;
+      await renderGiftScreen({state:'available'},STATE.giftCode);return;
+    }
+    if(e&&e.status===401)return;
+    toast(e.message||'Не удалось','err');
+    if(statusCheck){await renderGiftScreen({state:'checking',outcome:'checking'},STATE.giftCode);return;}
+    await renderGiftScreen({state:'available'},STATE.giftCode);return;
+  }
+  busy(el,false);
+}
+async function giftOpenConnect(){await boot();if(TOKEN&&PAGE==='home')openConnect();}
+function giftOpenSub(){boot();}
+function giftStatusCheck(el){return giftActivate(el,true);}
 
 /* ---- вход по ссылке ---- */
 // promo_ и plan_ разбираются здесь; ref_ и inv_ — на сервере при входе.
@@ -1849,8 +2266,10 @@ async function boot(){
   try{
     var start='';
     if(WEB){
+      STATE.giftVerifyError=false;STATE.giftMailSent=false;STATE.giftJustVerified=false;
       // Параметр ссылки хранится до входа: вход через Telegram и регистрация
       // берут его оттуда.
+      var gi=giftURLInv();
       var sp=startParams();if(sp)lsSet('cab_start',sp);
       // Ссылки из писем разбираются до всего остального: человек мог прийти по
       // ним, ещё не будучи залогиненным, и до кабинета ему тогда не добраться.
@@ -1858,8 +2277,24 @@ async function boot(){
       if(vTok)await runVerifyLink(vTok);
       var rTok=linkParam('reset');
       if(rTok){dropQuery();openReset(rTok);return;}
-      if(sp)dropQuery();
+      if(sp||gi)dropQuery();
       if(!TOKEN)TOKEN=getStoredToken();
+      var giftCode=null;
+      if(gi)giftCode=gi.code;
+      else{var gs=giftStartInv(lsGet('cab_start'));if(gs!==null)giftCode=gs;}
+      if(giftCode!==null){
+        NOFX=true;
+        await renderGiftScreen({state:'checking',loading:true},giftCode);
+        var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
+        if(!(gdto&&gdto.invite)){
+          var st=(gdto&&gdto.state)||'invalid';
+          if(st!=='available'&&st!=='checking')lsSet('cab_start',null);
+          STATE.giftCode=giftCode;
+          STATE.giftDeadline=(gdto&&gdto.deadline)||'';
+          await renderGiftScreen(gdto||{state:'invalid'},giftCode);
+          return;
+        }
+      }
       if(!TOKEN){NOFX=true;renderLogin();return;}
       start=lsGet('cab_start')||'';
     }else if(!tg||!tg.initData){view('<div class="card err">Откройте через Telegram.</div>',null);return;}

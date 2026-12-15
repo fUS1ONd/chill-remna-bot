@@ -12,6 +12,7 @@ import (
 	"remnabot/internal/i18n"
 	"remnabot/internal/model"
 	"remnabot/internal/remnawave"
+	"remnabot/internal/storage"
 )
 
 func (a *App) trialCfg() (enabled bool, days, gb, hwid int, intSq []string, extSq string) {
@@ -388,10 +389,18 @@ func (a *App) trialAvailable(ctx context.Context, chatID int64) bool {
 		return false
 	}
 	u, _ := a.store.GetUser(ctx, chatID)
-	if u == nil {
-		return true
+	if u != nil && (u.TrialUsedAt != "" || u.SubExpireAt != "") {
+		return false
 	}
-	return u.TrialUsedAt == "" && u.SubExpireAt == ""
+	// История текущего и известных связанных аккаунтов: подарок и прежняя
+	// бесплатная или платная подписка закрывают обычный триал так же, как и
+	// повторную активацию подарка. Ошибка чтения — не «можно».
+	blocked, err := a.store.TrialBlocked(ctx, chatID)
+	if err != nil {
+		a.log.Warn("триал: история аккаунта", "tg_id", chatID, "err", err)
+		return false
+	}
+	return !blocked
 }
 
 func (a *App) activateTrial(ctx context.Context, chatID int64) {
@@ -431,14 +440,37 @@ func (a *App) trialOnce(ctx context.Context, chatID int64) (link, expireAt strin
 	lk := &a.finalizeUserLk[extLockIndex(strconv.FormatInt(chatID, 10))]
 	lk.Lock()
 	defer lk.Unlock()
+	st := a.store
+	var claim string
 	// Гость мини-аппа мог ещё не писать боту: без строки отметка о триале не запишется.
-	if a.store != nil {
-		if err := a.store.UpsertUser(ctx, chatID); err != nil {
+	if st != nil {
+		if err := st.UpsertUser(ctx, chatID); err != nil {
 			return "", "", true, err
 		}
 	}
 	if !a.trialAvailable(ctx, chatID) {
 		return "", "", false, nil
+	}
+	if st != nil {
+		res, rerr := st.ReserveTrial(ctx, chatID, a.serverNow().UTC())
+		if rerr != nil {
+			return "", "", true, rerr
+		}
+		switch res.Status {
+		case storage.TrialReserveOK:
+			claim = res.Claim
+			defer func() {
+				dbCtx, cancel := finalizeDBContext(ctx)
+				if relErr := st.ReleaseTrial(dbCtx, claim); relErr != nil {
+					a.log.Warn("триал: держатель аккаунта не снят", "tg_id", chatID, "err", relErr)
+				}
+				cancel()
+			}()
+		case storage.TrialReserveUnavailable, storage.TrialReserveBusy:
+			return "", "", false, nil
+		default:
+			return "", "", true, errors.New("storage: неизвестный итог резервирования триала")
+		}
 	}
 	held, taken, err := a.panelAccountTaken(ctx, chatID)
 	if err != nil {
@@ -447,7 +479,7 @@ func (a *App) trialOnce(ctx context.Context, chatID int64) (link, expireAt strin
 	if taken {
 		return "", held, false, nil
 	}
-	link, expireAt, err = a.trialProvision(ctx, chatID)
+	link, expireAt, err = a.trialProvisionWithClaim(ctx, chatID, claim)
 	return link, expireAt, true, err
 }
 
@@ -480,6 +512,13 @@ func (a *App) panelAccountTaken(ctx context.Context, chatID int64) (held string,
 // (no chat messages, no availability check). Shared source of truth for the
 // chat handler and the Mini App. Callers must check trialAvailable first.
 func (a *App) trialProvision(ctx context.Context, chatID int64) (string, string, error) {
+	return a.trialProvisionWithClaim(ctx, chatID, "")
+}
+
+// trialProvisionWithClaim — та же выдача с точным снятием держателя,
+// занятого ReserveTrial. Пустой claim допустим только для прямых вызовов
+// (например, тестовых) без предварительного резервирования.
+func (a *App) trialProvisionWithClaim(ctx context.Context, chatID int64, claim string) (string, string, error) {
 	a.mu.Lock()
 	panel := a.panel
 	tr := a.botCfg.Trial
@@ -513,14 +552,13 @@ func (a *App) trialProvision(ctx context.Context, chatID int64) (string, string,
 		// Триал уже выдан в панели. Если отметка об использовании не запишется,
 		// проверка доступности снова скажет «можно» — и триал будет выдаваться
 		// сколько угодно раз. Молчать тут нельзя: зовём админа.
-		markErr := a.store.SetTrialUsed(ctx, chatID, time.Now().UTC().Format(time.RFC3339))
-		_ = a.store.AddPayment(ctx, &model.Payment{
+		dbCtx, cancel := finalizeDBContext(ctx)
+		markErr := a.store.CompleteTrial(dbCtx, claim, chatID, time.Now().UTC().Format(time.RFC3339), expireAt)
+		_ = a.store.AddPayment(dbCtx, &model.Payment{
 			TelegramID: chatID, Method: model.PayMethodTrial, Months: 0, Amount: "—",
 			Status: model.PaymentPaid,
 		})
-		if err := a.store.SetSubExpiry(ctx, chatID, expireAt, "trial"); err != nil && markErr == nil {
-			markErr = err
-		}
+		cancel()
 		if markErr != nil {
 			a.log.Error("триал выдан, но не записан", "tg_id", chatID, "err", markErr)
 			// Фоновый контекст: запрос из мини-аппа мог уже отмениться, а это

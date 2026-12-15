@@ -248,14 +248,14 @@ func (s *Server) cabinetEmail(w http.ResponseWriter, r *http.Request, register b
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	var id int64
+	st := strings.TrimSpace(req.Start)
+	if len(st) > 64 {
+		st = ""
+	}
 	if register {
-		st := strings.TrimSpace(req.Start)
-		if len(st) > 64 {
-			st = ""
-		}
 		id, err = s.mini.CabinetEmailRegister(ctx, req.Email, req.Password, st)
 	} else {
-		id, err = s.mini.CabinetEmailLogin(ctx, req.Email, req.Password)
+		id, err = s.mini.CabinetEmailLogin(ctx, req.Email, req.Password, st)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})

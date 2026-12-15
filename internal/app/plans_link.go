@@ -307,6 +307,16 @@ func (a *App) showPlanOfferView(ctx context.Context, chatID int64, p *model.Plan
 		b.WriteString("\n\n")
 		b.WriteString(html.EscapeString(desc))
 	}
+	if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active || gift.Expired {
+		months := 1
+		if sold := soldDurations(p); len(sold) > 0 && sold[0].Months > 0 {
+			months = sold[0].Months
+		}
+		b.WriteString("\n\n")
+		b.WriteString(html.EscapeString(giftUpgradeStorefrontTerms(lang, gift, months)))
+		b.WriteString("\n")
+		b.WriteString(html.EscapeString(giftUpgradeStorefrontNote(lang)))
+	}
 	// Смена тарифа: остаток не сгорает — говорим об этом прямо на карточке.
 	// Точный сдвиг в днях (по соотношению цен) покажет экран способов оплаты:
 	// он зависит от выбранного срока.

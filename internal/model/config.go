@@ -80,6 +80,13 @@ type Invite struct {
 	CreatedBy int64
 	// Grant — что выдаёт активация; пусто при записи — InviteGrantAccess.
 	Grant string
+	// Поля подарочного приглашения (Grant == InviteGrantGift). Хранятся
+	// отдельно в gift_invites, чтобы не ломать существующие приглашения.
+	GiftBatch       string
+	GiftNumber      int
+	GiftState       string
+	GiftRecipient   int64
+	GiftActivatedAt string
 }
 
 // FromUser — Автор приглашения пользователь, а не владелец.
@@ -92,12 +99,79 @@ const (
 	// InviteGrantPerpetual — Безлимит-приглашение: Доступ и Бессрочная
 	// подписка. Создаёт только владелец.
 	InviteGrantPerpetual = "perpetual"
+	// InviteGrantGift — подарочное приглашение: открывает экран подарка и
+	// активируется только отдельной операцией выдачи.
+	InviteGrantGift = "gift"
 )
 
 // Perpetual — Безлимит-приглашение. Приглашение от пользователя им не бывает,
 // что бы ни лежало в базе.
 func (i *Invite) Perpetual() bool {
 	return i != nil && i.CreatedBy == 0 && i.Grant == InviteGrantPerpetual
+}
+
+// Gift — подарочное приглашение.
+func (i *Invite) Gift() bool {
+	return i != nil && i.Grant == InviteGrantGift
+}
+
+// Состояния подарочного приглашения для экрана открытия. Хранимое состояние
+// (GiftState) дополняется отзывом, отметкой об активации и сроком.
+const (
+	GiftStatusAvailable = "available"
+	GiftStatusChecking  = "checking"
+	GiftStatusNoCode    = "no_code"
+	GiftStatusInvalid   = "invalid"
+	GiftStatusExpired   = "expired"
+	GiftStatusRevoked   = "revoked"
+	GiftStatusActivated = "activated"
+)
+
+// Хранимые состояния подарочного приглашения.
+const (
+	GiftStateAvailable = "available"
+	GiftStateActivated = "activated"
+	GiftStateRevoked   = "revoked"
+)
+
+// Состояния сохранённой попытки активации подарка (gift_attempts.state).
+const (
+	GiftAttemptReserved  = "reserved"
+	GiftAttemptUncertain = "uncertain"
+	GiftAttemptActivated = "activated"
+)
+
+// GiftAttempt — сохранённая попытка активации подарка. Она создаётся до
+// обращения к панели, чтобы параллельные выдачи по подарку и аккаунту
+// исключались, а неясный исход оставался для сверки.
+type GiftAttempt struct {
+	Code          string
+	TelegramID    int64
+	State         string
+	PlannedExpire string
+	ActivatedAt   string
+	StartedAt     string
+	UpdatedAt     string
+}
+
+// GiftStatus возвращает состояние подарка на момент now для безопасного
+// предпросмотра. Не-подарок всегда недействителен.
+func (i *Invite) GiftStatus(now time.Time) string {
+	if !i.Gift() {
+		return GiftStatusInvalid
+	}
+	if i.GiftState == GiftStateActivated || i.GiftActivatedAt != "" || i.GiftRecipient != 0 || i.Used > 0 {
+		return GiftStatusActivated
+	}
+	if i.Revoked || i.GiftState == GiftStateRevoked {
+		return GiftStatusRevoked
+	}
+	if i.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339, i.ExpiresAt); err == nil && !exp.After(now) {
+			return GiftStatusExpired
+		}
+	}
+	return GiftStatusAvailable
 }
 
 // UserInviteStats — счётчики Приглашений пользователей для владельца:
@@ -766,6 +840,10 @@ type User struct {
 	// стоит, повторные заявки админу не шлются, а юзер при попытке входа видит
 	// «доступ отклонён». Снимается ручным одобрением (adm:wok).
 	WebDenied bool
+	// GiftEntry — аккаунт пришёл в веб по ссылке подарка. До активации подарка
+	// полного Доступа у него нет, но разрешён ограниченный путь: состояние
+	// аккаунта, повтор письма, подтверждение почты и активация подарка.
+	GiftEntry bool
 
 	// Snapshot — условия действующей подписки. Локальной сущности подписки у
 	// бота нет, истина в панели; снимок нужен, чтобы знать, что именно

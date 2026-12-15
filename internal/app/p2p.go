@@ -161,6 +161,10 @@ func (a *App) showPlans(ctx context.Context, chatID int64) {
 	if own := a.ownLinkPlan(ctx, a.userPlanCode(ctx, chatID)); own != nil {
 		plans = append(plans, *own)
 	}
+	if gift := a.giftUpgradeInfo(ctx, chatID); (gift.Active || gift.Expired) && len(plans) > 0 {
+		a.showGiftStorefront(ctx, chatID, plans, gift)
+		return
+	}
 	switch {
 	case len(plans) == 1:
 		a.showPlanOfferView(ctx, chatID, &plans[0], offerView{promo: true})
@@ -365,6 +369,7 @@ func (a *App) showMethodsSale(ctx context.Context, chatID int64, s *sale) {
 	}
 	a.mu.Unlock()
 	base := a.saleBase(s)
+	giftTerms, giftActive := a.giftUpgradeSale(ctx, chatID, s)
 	// Способы, считающие в валюте сетки (баланс, CryptoBot, Heleket, Platega),
 	// тариф в другой валюте не продают — их кнопки прячутся, счёт всё равно не
 	// выставится.
@@ -414,8 +419,12 @@ func (a *App) showMethodsSale(ctx context.Context, chatID int64, s *sale) {
 	}
 
 	bal := a.userBalance(ctx, chatID)
-	if k, ok := rubToKopecks(base); ok && k > 0 && bal >= k && gridCur {
-		payBtn := []models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_pay", kopecksToRub(k)), "method:bal")}
+	if k, ok := rubToKopecks(base); ok && k > 0 && gridCur && (giftActive || bal >= k) {
+		label := i18n.T(lang, "balance.btn_pay", kopecksToRub(k))
+		if giftActive {
+			label = giftPayBalanceLabel(lang, kopecksToRub(k))
+		}
+		payBtn := []models.InlineKeyboardButton{btn(label, "method:bal")}
 		rows = append([][]models.InlineKeyboardButton{payBtn}, rows...)
 	}
 	if len(rows) == 0 && !gridCur {
@@ -443,8 +452,15 @@ func (a *App) showMethodsSale(ctx context.Context, chatID int64, s *sale) {
 	if s.Pack != nil {
 		back = cbTrafficPacks
 	}
-	rows = append(rows, navBack(lang, back))
+	if giftActive && !s.traffic() {
+		rows = append(rows, []models.InlineKeyboardButton{btn(giftBackToPlansLabel(lang), "menu:buy")})
+	} else {
+		rows = append(rows, navBack(lang, back))
+	}
 	caption := i18n.T(lang, "buy.choose_method", kopecksToRub(bal))
+	if giftActive {
+		caption = a.giftConfirmText(lang, giftTerms, s.Months, bal)
+	}
 	if s.traffic() {
 		caption = i18n.T(lang, "buy.traffic_line", html.EscapeString(trafficInvoiceDesc(lang, a.saleSnapshot(s))), a.trafficPriceLabel(s.Plan, base, a.saleStars(s))) + "\n\n" + caption
 	}
@@ -503,6 +519,9 @@ func (a *App) onMethod(ctx context.Context, chatID int64, val string) {
 	}
 	switch val {
 	case "bal":
+		if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active || gift.Expired {
+			a.sendKB(ctx, chatID, giftUpgradeWaiting(a.lang(chatID)), nil)
+		}
 		a.payFromBalance(ctx, chatID)
 	case "p2p":
 		a.startP2P(ctx, chatID)
@@ -1700,11 +1719,18 @@ func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months
 	// окно нового снимка (BoughtDays).
 	var prevSnap *model.PlanSnapshot
 	prevExpire := ""
+	var prevUser *model.User
 	if a.store != nil {
 		if u, _ := a.store.GetUser(ctx, telegramID); u != nil {
+			prevUser = u
 			prevSnap, prevExpire = u.Snapshot, u.SubExpireAt
 		}
 	}
+	// Переход с активного подарка: оплаченный период прибавляется к концу
+	// подарка без пересчёта по цене, а первая покупка сразу включает условия
+	// выбранного тарифа. После неё вид подписки меняется на платный, поэтому
+	// повторная смена тарифа идёт обычными правилами.
+	giftQuote := giftUpgradeFromUser(prevUser, a.serverNow(), months, snap.Days)
 	// Зачёт обязан считаться по тому же концу срока, к которому его применит
 	// панель. Зеркало бота с ней расходится (админ правил срок в панели, был
 	// импорт, бонусные дни легли мимо бота) — и тогда «зачёт по соотношению
@@ -1716,8 +1742,14 @@ func (a *App) finalizePurchaseCore(ctx context.Context, telegramID int64, months
 		}
 	}
 	extraDays := switchCredit(prevSnap, prevExpire, snap)
+	if giftQuote.Active || giftQuote.Expired {
+		extraDays = 0
+	}
 	snap.SwitchDays = extraDays
 	limits.FromNow = prevSnap.IsTraffic()
+	if (giftQuote.Active || giftQuote.Expired) && !giftQuote.FinalExpireAt.IsZero() {
+		limits.ExpireAt = giftQuote.FinalExpireAt.Format(time.RFC3339)
+	}
 	if extraDays != 0 {
 		a.payLog(ctx, method, extID, telegramID, "switch_credit", "plan=%s days=%+d", snap.Code, extraDays)
 	}
@@ -2045,6 +2077,10 @@ func (a *App) handleAdminText(ctx context.Context, chatID int64, text string) {
 		a.mu.Unlock()
 		_ = a.saveBotConfig(ctx)
 		a.showYooKassaAdmin(ctx, chatID)
+	case "gift_qty":
+		a.applyGiftQuantity(ctx, chatID, text)
+	case "gift_lookup":
+		a.applyGiftLookup(ctx, chatID, text)
 	case "inv_days":
 		ui.adminInput = ""
 		a.createInviteDays(ctx, chatID, text)

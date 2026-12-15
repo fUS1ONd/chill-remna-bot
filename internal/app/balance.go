@@ -801,6 +801,7 @@ func (a *App) payFromBalance(ctx context.Context, chatID int64) {
 	if s == nil {
 		return
 	}
+	giftTerms, giftActive := a.giftUpgradeSale(ctx, chatID, s)
 	// Момент выбора берётся из намерения покупки; ошибку чтения игнорируем —
 	// тогда ключа сделки не будет и поведение останется прежним.
 	res := a.payBalance(ctx, chatID, s, false, func() string {
@@ -822,8 +823,16 @@ func (a *App) payFromBalance(ctx context.Context, chatID int64) {
 	case balAlready, balJustBought:
 		a.showMySubs(ctx, chatID)
 	case balDeductFailed:
+		if giftActive {
+			a.sendGiftUpgradeFailed(ctx, chatID, s, giftTerms)
+			return
+		}
 		a.sendHome(ctx, chatID, a.clientErr(ctx, chatID, "списание с баланса", res.err))
 	case balNoFunds:
+		if giftActive {
+			a.sendGiftUpgradeInsufficient(ctx, chatID, giftTerms, res.kopecks, a.userBalance(ctx, chatID))
+			return
+		}
 		rows := [][]models.InlineKeyboardButton{}
 		if a.topUpOpen(false) {
 			rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "balance.btn_topup"), "menu:topup")})
@@ -831,10 +840,18 @@ func (a *App) payFromBalance(ctx context.Context, chatID int64) {
 		rows = append(rows, homeRow(lang))
 		a.sendKB(ctx, chatID, i18n.T(lang, "balance.not_enough", kopecksToRub(res.kopecks), kopecksToRub(a.userBalance(ctx, chatID))), rows)
 	case balFailed:
+		if giftActive {
+			a.sendGiftUpgradeFailed(ctx, chatID, s, giftTerms)
+			return
+		}
 		a.sendHome(ctx, chatID, i18n.T(lang, "balance.pay_fail", a.clientErr(ctx, chatID, "оплата с баланса", res.err)))
 	case balRefunded:
 		a.showMySubs(ctx, chatID)
 	case balIssued:
+		if giftActive {
+			a.sendGiftUpgradeSuccess(ctx, chatID, giftTerms, res.kopecks, res.expireAt, a.userBalance(ctx, chatID))
+			return
+		}
 		if s.Pack != nil {
 			a.showPackDone(ctx, chatID, s.Pack.GB)
 			return

@@ -31,6 +31,35 @@ function serverStart(s){
   var t=String(s||'').split('\n');
   return t.filter(function(x){return x.indexOf('inv_')===0;})[0]||t.filter(function(x){return x.indexOf('ref_')===0;})[0]||'';
 }
+// Код подарка из адресной строки кабинета: ?inv=<код> или ?start=inv_<код>.
+// Возвращает {code} даже для пустого ?inv= (экран «В ссылке нет кода»), null —
+// если параметра нет вовсе.
+function giftURLInv(){
+  try{
+    var q=new URLSearchParams(location.search);
+    if(q.has('inv'))return {code:String(q.get('inv')||'').replace(/\s/g,'').slice(0,64)};
+    var s=q.get('start')||'';
+    if(s.indexOf('inv_')===0)return {code:s.slice(4).replace(/\s/g,'').slice(0,64)};
+  }catch(e){}
+  return null;
+}
+// Код подарка из сохранённого start-параметра (переживает вход и перезагрузку
+// после входа/подтверждения почты). null — ссылки на приглашение там нет.
+function giftStartInv(s){
+  var t=String(s||'').split('\n');
+  for(var i=0;i<t.length;i++)if(t[i].indexOf('inv_')===0)return t[i].slice(4);
+  return null;
+}
+// Безопасный предпросмотр подарка: авторизация необязательна (нужна лишь
+// победителю для своего исхода), ничего не списывает.
+function giftPreview(code){
+  var h={'Accept':'application/json'};
+  if(typeof TOKEN!=='undefined'&&TOKEN)h['Authorization']='Bearer '+TOKEN;
+  return fetch('/api/cabinet/gift?inv='+encodeURIComponent(code||''),{headers:h}).then(function(r){
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    return r.json();
+  });
+}
 function setDesk(){DESK=!!(DESKMQ&&DESKMQ.matches);try{document.body.classList.toggle('desk',DESK);}catch(e){}}
 function avaHTML(ini){return AVA&&AVA_ID&&AVA_ID===avaID()?'<img src="'+AVA+'" alt="">':esc(ini);}
 function loadAva(){
@@ -87,5 +116,62 @@ function jsq(s){return String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"
 function fallbackCopy(t){try{var ta=document.createElement('textarea');ta.value=t;ta.setAttribute('readonly','');ta.style.position='fixed';ta.style.left='-9999px';document.body.appendChild(ta);ta.select();ta.setSelectionRange(0,String(t).length);var ok=document.execCommand('copy');document.body.removeChild(ta);return ok;}catch(e){return false;}}
 async function post(path,body){return api(path,{method:'POST',body:JSON.stringify(body||{})});}
 function mkErr(st,m,den){var e=new Error(m||('HTTP '+st));e.status=st;e.denied=!!den;return e;}
+// Экраны результата активации подарка по общему образцу 05/08. Общие для
+// обеих тем кабинета и мини-аппа; тексты отказов — те же, что в образце 04.
+function giftOutcomeHTML(dto){
+  var o=String((dto&&dto.outcome)||'');
+  var until=String((dto&&dto.until)||'');
+  var title='',body='',action='';
+  var p=function(t){return '<p class="giftp">'+esc(t)+'</p>';};
+  var pm=function(t){return '<p class="giftp muted" style="font-size:12.5px">'+esc(t)+'</p>';};
+  var btn=function(label,fn){return '<button class="btn" style="margin-top:12px" onclick="'+fn+'">'+esc(label)+'</button>';};
+  if(o==='gift_activated'){
+    title='🎁 Подарок активирован';
+    body=p(until?('Подписка до '+until+'.'):'Подписка активирована.');
+    action=btn('Подключить VPN','giftOpenConnect()');
+  }else if(o==='already_owned'){
+    title='Вы уже получили подарок';
+    body=p(until?('Подписка до '+until+'.'):'Подписка уже активна в вашем аккаунте.');
+    action=btn('Моя подписка','giftOpenSub()');
+  }else if(o==='checking'||o==='status_checking'||o==='activating'){
+    if(o==='status_checking'){
+      title='Уточняем статус…';
+      body=p('Проверяем, появилась ли подписка в вашем аккаунте.');
+    }else if(o==='activating'){
+      title='Активируем подарок…';
+      body=p('Настраиваем VPN для вас.');
+    }else{
+      title='Проверяем активацию';
+      body=p('Ответ задерживается. Проверьте статус через пару минут.');
+      action=btn('Проверить статус','giftStatusCheck(this)');
+    }
+  }else if(o==='squad_unavailable'){
+    title='Обычные серверы временно недоступны';
+    body=p('Подарок не использован. Попробуйте позже по той же ссылке.');
+    action=btn('Попробовать снова','giftActivate(this)');
+  }else if(o==='refused'){
+    title='Не удалось активировать подарок';
+    body=p('Подписка не выдана. Подарок можно забрать по этой же ссылке до окончания срока активации.');
+    action=btn('Попробовать снова','giftActivate(this)');
+  }else if(o==='trial_used'){
+    title='У вас уже был пробный период';
+    body=p('Подарок доступен только тем, у кого ещё не было подписки или пробного периода.')+
+      pm('Подарок не использован. Можете передать ссылку другу.');
+  }else if(o==='subscribed'){
+    title='У вас уже была подписка';
+    body=p('Подарок можно получить только до первой подписки или пробного периода.')+
+      pm('Подарок не использован. Можете передать ссылку другу.');
+  }else if(o==='blocked'){
+    title='Активация недоступна';
+    body=p('Для этого аккаунта доступ ограничен. Если это ошибка, обратитесь в поддержку.');
+  }else if(o==='check_failed'){
+    title='Не удалось проверить аккаунт';
+    body=p('Подарок не использован. Попробуйте ещё раз через несколько минут.');
+    action=btn('Проверить ещё раз','giftActivate(this)');
+  }else{
+    return '';
+  }
+  return giftStateCard(title,body,action);
+}
 // true — ссылку открыл сам Telegram.
 function openSmart(u){if(isTgLink(u)&&tg&&tg.openTelegramLink){try{tg.openTelegramLink(u);return true;}catch(e){}}openL(u);return false;}

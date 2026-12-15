@@ -64,6 +64,9 @@ type Client struct {
 	// числе после привязки Telegram ("" — писать нечего). Отдельно от emailFor:
 	// искать по почте можно только аккаунты без Telegram, а вписывать — всем.
 	accountEmail func(ctx context.Context, telegramID int64) string
+	// now — серверное время клиента; nil — time.Now. Тесты подменяют его тем же
+	// часами, что и приложение, чтобы сроки подарка и планов считались согласованно.
+	now func() time.Time
 }
 
 // SetEmailResolver подключает поиск учётки по почте для аккаунтов кабинета.
@@ -76,6 +79,19 @@ func (c *Client) SetEmailResolver(f func(ctx context.Context, telegramID int64) 
 // кабинета. Вызывать до первого запроса.
 func (c *Client) SetAccountEmail(f func(ctx context.Context, telegramID int64) string) {
 	c.accountEmail = f
+}
+
+// SetNow подменяет время клиента (nil — обычное time.Now). Вызывать до
+// первого запроса.
+func (c *Client) SetNow(f func() time.Time) {
+	c.now = f
+}
+
+func (c *Client) nowUTC() time.Time {
+	if c != nil && c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // emailToWrite — почта для поля email учётки ("" — не писать). Панель
@@ -548,6 +564,10 @@ type panelUser struct {
 	// устройства не ограничены, N — свой лимит.
 	HwidDeviceLimit   *int   `json:"hwidDeviceLimit"`
 	ExternalSquadUuid string `json:"externalSquadUuid"`
+	// ActiveInternalSquads — внутренние сквады учётки. Нужны проверке
+	// итогового состава подарочной подписки. Панель отдаёт их объектами
+	// [{"uuid","name"}], а принимает массивом uuid; разбираем оба вида.
+	ActiveInternalSquads squadUUIDList `json:"activeInternalSquads"`
 
 	TrafficLimitBytes int64 `json:"trafficLimitBytes"`
 	// Used traffic moved into the nested userTraffic object in the panel
@@ -567,6 +587,51 @@ type panelUser struct {
 	LastTrafficResetAt string `json:"lastTrafficResetAt"`
 	// CreatedAt — от этого дня панель отсчитывает сброс MONTH_ROLLING.
 	CreatedAt string `json:"createdAt"`
+}
+
+// squadUUIDList разбирает activeInternalSquads из ответа панели в обеих
+// формах: массив объектов [{"uuid": "...", "name": "..."}] (реальный ответ
+// Remnawave), массив строк ["uuid"] (форма запроса) и null/отсутствие.
+type squadUUIDList []string
+
+func (s *squadUUIDList) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*s = nil
+		return nil
+	}
+	var raw []json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		item = bytes.TrimSpace(item)
+		if len(item) == 0 || bytes.Equal(item, []byte("null")) {
+			continue
+		}
+		if item[0] == '"' {
+			var uuid string
+			if err := json.Unmarshal(item, &uuid); err != nil {
+				return err
+			}
+			if uuid != "" {
+				out = append(out, uuid)
+			}
+			continue
+		}
+		var obj struct {
+			UUID string `json:"uuid"`
+		}
+		if err := json.Unmarshal(item, &obj); err != nil {
+			return err
+		}
+		if obj.UUID != "" {
+			out = append(out, obj.UUID)
+		}
+	}
+	*s = out
+	return nil
 }
 
 // hwidLimit — свой лимит устройств; 0 — своего нет или он снят.
@@ -629,6 +694,9 @@ type PanelUser struct {
 	TrafficResetAt string
 	// ShortUUID identifies the user's subscription page.
 	ShortUUID string
+	// InternalSquads и ExternalSquadUUID — итоговый состав подписки в панели.
+	InternalSquads    []string
+	ExternalSquadUUID string
 	// ID is the numeric identifier (panel 3.0.0+); UUID is the pre-3.0.0 one.
 	// Ref is whichever of them this panel actually understands.
 	ID  int64
@@ -640,23 +708,25 @@ func toPanelUser(u *panelUser) *PanelUser {
 		return nil
 	}
 	return &PanelUser{
-		UUID:            u.Uuid,
-		ShortUUID:       u.ShortUuid,
-		ID:              u.ID,
-		Ref:             u.ref(),
-		Username:        u.Username,
-		TelegramID:      u.TelegramID,
-		Email:           u.Email,
-		ExpireAt:        u.ExpireAt,
-		SubscriptionURL: u.SubscriptionURL,
-		Tag:             u.Tag,
-		Strategy:        u.TrafficLimitStrategy,
-		DeviceLimit:     u.hwidLimit(),
-		Status:          u.Status,
-		TrafficLimit:    u.TrafficLimitBytes,
-		TrafficUsed:     u.usedBytes(),
-		TrafficLifetime: u.lifetimeBytes(),
-		TrafficResetAt:  u.LastTrafficResetAt,
+		UUID:              u.Uuid,
+		ShortUUID:         u.ShortUuid,
+		ID:                u.ID,
+		Ref:               u.ref(),
+		Username:          u.Username,
+		TelegramID:        u.TelegramID,
+		Email:             u.Email,
+		ExpireAt:          u.ExpireAt,
+		SubscriptionURL:   u.SubscriptionURL,
+		Tag:               u.Tag,
+		Strategy:          u.TrafficLimitStrategy,
+		DeviceLimit:       u.hwidLimit(),
+		Status:            u.Status,
+		TrafficLimit:      u.TrafficLimitBytes,
+		TrafficUsed:       u.usedBytes(),
+		TrafficLifetime:   u.lifetimeBytes(),
+		TrafficResetAt:    u.LastTrafficResetAt,
+		InternalSquads:    []string(u.ActiveInternalSquads),
+		ExternalSquadUUID: u.ExternalSquadUuid,
 	}
 }
 
@@ -778,12 +848,16 @@ func (c *Client) findAddSub(ctx context.Context, mainUsername string, telegramID
 
 // expired reports whether an RFC3339 expiry is in the past. Unparsable values
 // are treated as not expired, so a panel quirk never silently skips a user.
-func expired(expireAt string) bool {
+func expiredAt(expireAt string, now time.Time) bool {
 	t, err := time.Parse(time.RFC3339, expireAt)
 	if err != nil {
 		return false
 	}
-	return !t.After(time.Now().UTC())
+	return !t.After(now)
+}
+
+func (c *Client) expired(expireAt string) bool {
+	return expiredAt(expireAt, c.nowUTC())
 }
 
 // AddSubOptions carries everything the bot decides about the add-on user B.
@@ -846,7 +920,7 @@ func (c *Client) UpsertAddSub(ctx context.Context, telegramID int64, opt AddSubO
 // UpsertAddSubForUser is UpsertAddSub for an already-fetched main user, so the
 // admin backfill can walk the panel's user list without re-reading each user.
 func (c *Client) UpsertAddSubForUser(ctx context.Context, main PanelUser, opt AddSubOptions) (res AddSubUpsert, err error) {
-	if main.Ref.Empty() || main.ExpireAt == "" || expired(main.ExpireAt) {
+	if main.Ref.Empty() || main.ExpireAt == "" || c.expired(main.ExpireAt) {
 		return res, nil
 	}
 	// Never build an add-on of an add-on.
@@ -1118,6 +1192,10 @@ type UserLimits struct {
 	ExternalSquad  string
 	Strategy       string
 	FromNow        bool
+	// ExpireAt — точный конец срока, когда он уже посчитан вызывающим
+	// (переход с подарка: оплаченный период прибавляется к концу подарка).
+	// Пусто — обычный расчёт от текущего конца подписки.
+	ExpireAt string
 }
 
 func termBase(existing *panelUser, fromNow bool) *panelUser {
@@ -1136,7 +1214,7 @@ func termBase(existing *panelUser, fromNow bool) *panelUser {
 // обычное продление.
 func (c *Client) CreateOrUpdateUser(ctx context.Context, telegramID int64, months, extraDays int, limits UserLimits) (string, string, error) {
 	return c.grant(ctx, telegramID, limits, true, func(existing *panelUser) string {
-		return nextExpire(termBase(existing, limits.FromNow), months, extraDays)
+		return nextExpireAt(c.nowUTC(), termBase(existing, limits.FromNow), months, extraDays)
 	})
 }
 
@@ -1158,8 +1236,106 @@ type GrantResult struct {
 
 func (c *Client) CreateOrUpdateUserDays(ctx context.Context, telegramID int64, days int, limits UserLimits) (string, string, error) {
 	return c.grant(ctx, telegramID, limits, false, func(existing *panelUser) string {
-		return nextExpireDays(existing, days, 0)
+		return nextExpireDaysAt(c.nowUTC(), existing, days, 0)
 	})
+}
+
+// ErrGiftWriteBefore — выдача подарка отклонена до записи в панель: запрос
+// на изменение учётки либо не отправлялся, либо панель ответила отказом.
+var ErrGiftWriteBefore = errors.New("подарок: отказ до записи в панель")
+
+// ErrGiftWriteUncertain — исход запроса на выдачу подарка неизвестен
+// (потеря ответа, таймаут или нечитаемый успешный ответ): подписка могла
+// появиться, поэтому исход нужно сверить с панелью.
+var ErrGiftWriteUncertain = errors.New("подарок: исход записи в панели неизвестен")
+
+// requestNotSent сообщает, что транспортная ошибка случилась на соединении
+// (dial), то есть запрос точно не дошёл до панели.
+func requestNotSent(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return true
+	}
+	return false
+}
+
+// GrantGift создаёт (или переписывает bot-owned) подписку подарка с точным
+// сроком и переданными условиями. В отличие от обычной выдачи не подставляет
+// общие сквады и не включает доп-подписки: за набор отвечает вызывающий, а
+// итоговый состав он проверяет чтением учётки после записи.
+//
+// Ошибки разделены на доказанный отказ до записи (ErrGiftWriteBefore) и
+// неясный исход (ErrGiftWriteUncertain).
+func (c *Client) GrantGift(ctx context.Context, telegramID int64, expireAt string, limits UserLimits) (link, actualExpire string, err error) {
+	existing, ferr := c.findByTelegram(ctx, telegramID)
+	if ferr != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, ferr)
+	}
+	if existing != nil && !existing.ref().Empty() && !ownedByBot(existing, telegramID) {
+		return "", "", fmt.Errorf("%w: аккаунт этого пользователя создан НЕ через бота — изменять его запрещено", ErrGiftWriteBefore)
+	}
+
+	var method, path string
+	var body map[string]any
+	if existing == nil || existing.ref().Empty() {
+		method, path = http.MethodPost, "/api/users"
+		body = newUserBody(telegramID, expireAt)
+		if e := c.emailToWrite(ctx, telegramID); e != "" {
+			body["email"] = e
+		}
+	} else {
+		method, path = http.MethodPatch, "/api/users"
+		body = existing.ref().apply(map[string]any{"expireAt": expireAt})
+		if e := c.emailToWrite(ctx, telegramID); e != "" && existing.Email == "" {
+			body["email"] = e
+		}
+		// Внешний сквад подарку не положен: снимаем его, если он был.
+		body["externalSquadUuid"] = nil
+	}
+	body["trafficLimitBytes"] = limits.TrafficBytes
+	if limits.Strategy != "" {
+		body["trafficLimitStrategy"] = limits.Strategy
+	}
+	if limits.DeviceLimit > 0 {
+		body["hwidDeviceLimit"] = limits.DeviceLimit
+	}
+	if len(limits.InternalSquads) > 0 {
+		body["activeInternalSquads"] = append([]string(nil), limits.InternalSquads...)
+	}
+
+	resp, rerr := c.do(ctx, method, path, body)
+	if rerr != nil {
+		if requestNotSent(rerr) {
+			return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, rerr)
+		}
+		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteUncertain, rerr)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		// Прокси (Caddy и др.) при таймауте после записи на панели может
+		// вернуть 502/504, а панель — 408: исход неизвестен, подписка могла
+		// уже появиться.
+		switch resp.StatusCode {
+		case http.StatusBadGateway, http.StatusGatewayTimeout, http.StatusRequestTimeout:
+			return "", "", fmt.Errorf("%w: %v", ErrGiftWriteUncertain, classifyHTTP(resp))
+		}
+		return "", "", fmt.Errorf("%w: %v", ErrGiftWriteBefore, classifyHTTP(resp))
+	}
+	var env struct {
+		Response panelUser `json:"response"`
+	}
+	if derr := json.NewDecoder(resp.Body).Decode(&env); derr != nil {
+		return "", "", fmt.Errorf("%w: разбор ответа панели: %v", ErrGiftWriteUncertain, derr)
+	}
+	c.noteUser(&env.Response)
+	if env.Response.SubscriptionURL == "" && env.Response.ref().Empty() {
+		return "", "", fmt.Errorf("%w: панель вернула пустой ответ", ErrGiftWriteUncertain)
+	}
+	gotExpire := env.Response.ExpireAt
+	if gotExpire == "" {
+		gotExpire = expireAt
+	}
+	return env.Response.SubscriptionURL, gotExpire, nil
 }
 
 // ExtendUserDays — покупка срока в днях (недельная подписка Tribute). Поправка
@@ -1169,7 +1345,7 @@ func (c *Client) CreateOrUpdateUserDays(ctx context.Context, telegramID int64, d
 // месячный объём каждую неделю. Когда сбрасывать, решает вызывающий.
 func (c *Client) ExtendUserDays(ctx context.Context, telegramID int64, days, extraDays int, limits UserLimits, reset bool) (string, string, error) {
 	return c.grant(ctx, telegramID, limits, reset, func(existing *panelUser) string {
-		return nextExpireDays(termBase(existing, limits.FromNow), days, extraDays)
+		return nextExpireDaysAt(c.nowUTC(), termBase(existing, limits.FromNow), days, extraDays)
 	})
 }
 
@@ -1188,6 +1364,9 @@ func (c *Client) grantCore(ctx context.Context, telegramID int64, limits UserLim
 		return GrantResult{}, err
 	}
 	until := expire(existing)
+	if limits.ExpireAt != "" {
+		until = limits.ExpireAt
+	}
 	email := c.emailToWrite(ctx, telegramID)
 
 	if existing != nil && !existing.ref().Empty() {
@@ -1785,7 +1964,7 @@ func (c *Client) SubscriptionSnapshot(ctx context.Context, telegramID int64) (Su
 	}
 	if u.TrafficLimitBytes > 0 {
 		created, _ := time.Parse(time.RFC3339, u.CreatedAt)
-		next := NextTrafficReset(u.TrafficLimitStrategy, created, time.Now())
+		next := NextTrafficReset(u.TrafficLimitStrategy, created, c.nowUTC())
 		if exp, err := time.Parse(time.RFC3339, u.ExpireAt); err == nil && next.After(exp) {
 			next = time.Time{}
 		}
@@ -2271,7 +2450,10 @@ func (c *Client) upsertCall(ctx context.Context, method, path string, body any) 
 }
 
 func nextExpire(existing *panelUser, months, extraDays int) string {
-	now := time.Now().UTC()
+	return nextExpireAt(time.Now().UTC(), existing, months, extraDays)
+}
+
+func nextExpireAt(now time.Time, existing *panelUser, months, extraDays int) string {
 	base := now
 	if existing != nil && existing.ExpireAt != "" {
 		if t, err := time.Parse(time.RFC3339, existing.ExpireAt); err == nil && t.After(base) {
@@ -2289,7 +2471,10 @@ func nextExpire(existing *panelUser, months, extraDays int) string {
 
 // nextExpireDays — nextExpire для срока в днях.
 func nextExpireDays(existing *panelUser, days, extraDays int) string {
-	now := time.Now().UTC()
+	return nextExpireDaysAt(time.Now().UTC(), existing, days, extraDays)
+}
+
+func nextExpireDaysAt(now time.Time, existing *panelUser, days, extraDays int) string {
 	base := now
 	if existing != nil && existing.ExpireAt != "" {
 		if t, err := time.Parse(time.RFC3339, existing.ExpireAt); err == nil && t.After(base) {

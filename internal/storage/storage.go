@@ -65,6 +65,62 @@ type Storage interface {
 	// UserInviteStats — счётчики Приглашений пользователей для владельца.
 	UserInviteStats(ctx context.Context) (model.UserInviteStats, error)
 	DeleteInvite(ctx context.Context, code string) error
+	// CreateGiftBatch атомарно выдаёт count последовательных номеров и
+	// сохраняет всю партию подарков; ListGiftBatch читает её по номеру
+	// партии для повтора отправки TXT без выпуска новых подарков.
+	CreateGiftBatch(ctx context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error)
+	ListGiftBatch(ctx context.Context, batchID string) ([]model.Invite, error)
+	// GiftHistory — история текущего и известных связанных аккаунтов для
+	// проверки допуска к подарку. Ошибка чтения не означает «истории нет».
+	GiftHistory(ctx context.Context, tgID int64) (GiftHistory, error)
+	// InviteGiftHold сообщает, что создание новых приглашений закрыто
+	// акцией подарка: среди текущего и известных связанных аккаунтов есть
+	// активированный подарок и ещё нет успешной покупки подписки (с баланса
+	// или внешней). Пополнения, возвраты, отказы, бесплатные выдачи и
+	// трафик-тарифы покупкой подписки не считаются.
+	InviteGiftHold(ctx context.Context, tgID int64) (bool, error)
+	// GetGiftByNumber ищет подарок по номеру из TXT; RevokeGift отзывает
+	// только доступный подарок. Повторный отзыв и активированный подарок
+	// возвращают false без ошибки.
+	GetGiftByNumber(ctx context.Context, number int) (*model.Invite, error)
+	RevokeGift(ctx context.Context, code string) (bool, error)
+	// ReserveGiftAttempt атомарно проверяет подарок и сохраняет попытку его
+	// активации до обращения к панели. Активная попытка по тому же подарку
+	// или любому известному идентификатору получателя (включая связанные
+	// аккаунты) исключает вторую выдачу.
+	ReserveGiftAttempt(ctx context.Context, code string, tgID int64, now time.Time, plannedExpire string) (GiftReserveResult, error)
+	// GiftAttempt читает сохранённую попытку по коду подарка.
+	GiftAttempt(ctx context.Context, code string) (*model.GiftAttempt, error)
+	// PendingGiftAttempts возвращает попытки, ожидающие сверки с панелью
+	// (reserved/uncertain), начиная с самых давно обновлявшихся, не больше limit.
+	PendingGiftAttempts(ctx context.Context, limit int) ([]model.GiftAttempt, error)
+	// TouchGiftAttempt обновляет updated_at у ожидающей попытки, чтобы
+	// застрявшие записи уходили в конец очереди PendingGiftAttempts.
+	TouchGiftAttempt(ctx context.Context, code string, now time.Time) error
+	// HasActiveGiftAttempt сообщает, что у аккаунта есть активная попытка
+	// активации подарка (reserved/uncertain) или удерживаемый слот выдачи.
+	HasActiveGiftAttempt(ctx context.Context, tgID int64) (bool, error)
+	// MarkGiftAttemptUncertain переводит зарезервированную попытку в ожидание
+	// сверки: подарок не освобождается до установления исхода.
+	MarkGiftAttemptUncertain(ctx context.Context, code string, tgID int64, at string) error
+	// ReleaseGiftAttempt снимает резервирование после доказанного отказа без
+	// выдачи: подарок снова доступен в пределах срока.
+	ReleaseGiftAttempt(ctx context.Context, code string, tgID int64) error
+	// CompleteGiftActivation атомарно фиксирует успешную выдачу: получатель,
+	// Доступ, активация подарка и замена обычного триала однократно.
+	CompleteGiftActivation(ctx context.Context, code string, tgID int64, activatedAt, expireAt string) (*model.Invite, error)
+	// ReserveTrial атомарно проверяет историю текущего и связанных аккаунтов
+	// и занимает их до выдачи обычного триала, исключая вторую бесплатную
+	// выдачу (триал или подарок) в том числе в конкуренции.
+	ReserveTrial(ctx context.Context, tgID int64, now time.Time) (TrialReserveResult, error)
+	// CompleteTrial фиксирует успешный обычный триал и снимает его держатели.
+	CompleteTrial(ctx context.Context, claim string, tgID int64, usedAt, expireAt string) error
+	// ReleaseTrial снимает держатели триала после отказа без выдачи.
+	ReleaseTrial(ctx context.Context, claim string) error
+	// TrialBlocked сообщает, что у текущего или связанного аккаунта уже есть
+	// триал, подписка, подарок или идёт бесплатная выдача. Ошибка чтения не
+	// означает «можно выдавать».
+	TrialBlocked(ctx context.Context, tgID int64) (bool, error)
 
 	SetAutoPay(ctx context.Context, ap *model.AutoPay) error
 	UpdateAutoPaySnapshot(ctx context.Context, telegramID int64, snap *model.PlanSnapshot) error
@@ -120,6 +176,8 @@ type Storage interface {
 	WebUserByPrevID(ctx context.Context, prev int64) (int64, error)
 	SetWebApproved(ctx context.Context, tgID int64, approved bool) error
 	SetWebDenied(ctx context.Context, tgID int64, denied bool) error
+	// SetGiftEntry отмечает аккаунт, пришедший по ссылке подарка.
+	SetGiftEntry(ctx context.Context, tgID int64, on bool) error
 	SetWebUserVerified(ctx context.Context, tgID int64, at string) error
 	SetWebUserPassword(ctx context.Context, tgID int64, hash string) error
 	UserSessEpoch(ctx context.Context, tgID int64) (int, error)
@@ -511,7 +569,7 @@ func (b *base) HasApprovedPurchase(ctx context.Context, telegramID int64) (bool,
 }
 
 func (b *base) GetUser(ctx context.Context, telegramID int64) (*model.User, error) {
-	var approved, blocked int
+	var approved, blocked, giftEntry int
 	var created, username, firstName string
 
 	var terms, trial sql.NullString
@@ -523,15 +581,15 @@ func (b *base) GetUser(ctx context.Context, telegramID int64) (*model.User, erro
 	var snapRaw, bonusRaw string
 	var trialResets, sessEpoch, refOnPay int
 	err := b.db.QueryRowContext(ctx,
-		"SELECT username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay FROM users WHERE telegram_id = "+b.ph(1), telegramID).
-		Scan(&username, &firstName, &approved, &blocked, &created, &terms, &trial, &subExp, &notifyKind, &notifySent, &balance, &referredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &trialResets, &bonusRaw, &sessEpoch, &refOnPay)
+		"SELECT username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay, gift_entry FROM users WHERE telegram_id = "+b.ph(1), telegramID).
+		Scan(&username, &firstName, &approved, &blocked, &created, &terms, &trial, &subExp, &notifyKind, &notifySent, &balance, &referredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &trialResets, &bonusRaw, &sessEpoch, &refOnPay, &giftEntry)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &model.User{TelegramID: telegramID, Username: username, FirstName: firstName, P2PApproved: approved != 0, Blocked: blocked != 0, CreatedAt: created, TermsAcceptedAt: terms.String, TrialUsedAt: trial.String, SubExpireAt: subExp, NotifyKind: notifyKind, NotifySent: notifySent, Balance: balance, ReferredBy: referredBy, RefBonusPaid: refBonusPaid != 0, Whitelisted: whitelisted != 0, RefEarned: refEarned, WebApproved: webApproved != 0, WebDenied: webDenied != 0, Snapshot: model.DecodePlanSnapshot(snapRaw), TrialResets: trialResets, TrafficBonus: model.DecodeTrafficBonus(bonusRaw), SessEpoch: sessEpoch, RefOnPay: refOnPay != 0}, nil
+	return &model.User{TelegramID: telegramID, Username: username, FirstName: firstName, P2PApproved: approved != 0, Blocked: blocked != 0, CreatedAt: created, TermsAcceptedAt: terms.String, TrialUsedAt: trial.String, SubExpireAt: subExp, NotifyKind: notifyKind, NotifySent: notifySent, Balance: balance, ReferredBy: referredBy, RefBonusPaid: refBonusPaid != 0, Whitelisted: whitelisted != 0, RefEarned: refEarned, WebApproved: webApproved != 0, WebDenied: webDenied != 0, GiftEntry: giftEntry != 0, Snapshot: model.DecodePlanSnapshot(snapRaw), TrialResets: trialResets, TrafficBonus: model.DecodeTrafficBonus(bonusRaw), SessEpoch: sessEpoch, RefOnPay: refOnPay != 0}, nil
 }
 
 func (b *base) SetP2PApproved(ctx context.Context, telegramID int64, approved bool) error {
@@ -1581,18 +1639,18 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 	}
 
 	urows, err := b.db.QueryContext(ctx,
-		"SELECT telegram_id, username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay FROM users")
+		"SELECT telegram_id, username, first_name, p2p_approved, blocked, created_at, terms_accepted_at, trial_used_at, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, plan_snapshot, trial_resets, traffic_bonus, sess_epoch, ref_on_pay, gift_entry FROM users")
 	if err != nil {
 		return nil, err
 	}
 	for urows.Next() {
 		var u model.User
-		var approved, blocked, refBonusPaid, whitelisted, refOnPay int
+		var approved, blocked, refBonusPaid, whitelisted, refOnPay, giftEntry int
 		var refEarned int64
 		var webApproved, webDenied int
 		var terms, trial sql.NullString
 		var snapRaw, bonusRaw string
-		if err := urows.Scan(&u.TelegramID, &u.Username, &u.FirstName, &approved, &blocked, &u.CreatedAt, &terms, &trial, &u.SubExpireAt, &u.NotifyKind, &u.NotifySent, &u.Balance, &u.ReferredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &u.TrialResets, &bonusRaw, &u.SessEpoch, &refOnPay); err != nil {
+		if err := urows.Scan(&u.TelegramID, &u.Username, &u.FirstName, &approved, &blocked, &u.CreatedAt, &terms, &trial, &u.SubExpireAt, &u.NotifyKind, &u.NotifySent, &u.Balance, &u.ReferredBy, &refBonusPaid, &whitelisted, &refEarned, &webApproved, &webDenied, &snapRaw, &u.TrialResets, &bonusRaw, &u.SessEpoch, &refOnPay, &giftEntry); err != nil {
 			_ = urows.Close()
 			return nil, err
 		}
@@ -1604,6 +1662,7 @@ func (b *base) Export(ctx context.Context) (*Snapshot, error) {
 		u.RefEarned = refEarned
 		u.WebApproved = webApproved != 0
 		u.WebDenied = webDenied != 0
+		u.GiftEntry = giftEntry != 0
 		u.TermsAcceptedAt = terms.String
 		u.TrialUsedAt = trial.String
 		u.Snapshot = model.DecodePlanSnapshot(snapRaw)
@@ -2006,16 +2065,17 @@ func (b *base) Import(ctx context.Context, s *Snapshot) error {
 }
 
 func (b *base) importUser(ctx context.Context, u *model.User) error {
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 	_, err := b.db.ExecContext(ctx,
-		"INSERT INTO users (telegram_id, p2p_approved, blocked, created_at, username, first_name, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, trial_resets, sess_epoch, ref_on_pay) "+
-			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+", "+b.ph(10)+", "+b.ph(11)+", "+b.ph(12)+", "+b.ph(13)+", "+b.ph(14)+", "+b.ph(15)+", "+b.ph(16)+", "+b.ph(17)+", "+b.ph(18)+", "+b.ph(19)+") "+
+		"INSERT INTO users (telegram_id, p2p_approved, blocked, created_at, username, first_name, sub_expire_at, notify_kind, notify_sent, balance, referred_by, ref_bonus_paid, whitelisted, ref_earned, web_approved, web_denied, trial_resets, sess_epoch, ref_on_pay, gift_entry) "+
+			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+", "+b.ph(10)+", "+b.ph(11)+", "+b.ph(12)+", "+b.ph(13)+", "+b.ph(14)+", "+b.ph(15)+", "+b.ph(16)+", "+b.ph(17)+", "+b.ph(18)+", "+b.ph(19)+", "+b.ph(20)+") "+
 			"ON CONFLICT (telegram_id) DO UPDATE SET "+
 			"p2p_approved = excluded.p2p_approved, blocked = excluded.blocked, "+
 			"created_at = excluded.created_at, username = excluded.username, first_name = excluded.first_name, "+
 			"sub_expire_at = excluded.sub_expire_at, notify_kind = excluded.notify_kind, notify_sent = excluded.notify_sent, "+
-			"balance = excluded.balance, referred_by = excluded.referred_by, ref_bonus_paid = excluded.ref_bonus_paid, whitelisted = excluded.whitelisted, ref_earned = excluded.ref_earned, web_approved = excluded.web_approved, web_denied = excluded.web_denied, trial_resets = excluded.trial_resets, sess_epoch = excluded.sess_epoch, ref_on_pay = excluded.ref_on_pay",
+			"balance = excluded.balance, referred_by = excluded.referred_by, ref_bonus_paid = excluded.ref_bonus_paid, whitelisted = excluded.whitelisted, ref_earned = excluded.ref_earned, web_approved = excluded.web_approved, web_denied = excluded.web_denied, trial_resets = excluded.trial_resets, sess_epoch = excluded.sess_epoch, ref_on_pay = excluded.ref_on_pay, gift_entry = excluded.gift_entry",
 		u.TelegramID, boolToInt(u.P2PApproved), boolToInt(u.Blocked), u.CreatedAt, u.Username, u.FirstName,
-		u.SubExpireAt, u.NotifyKind, u.NotifySent, u.Balance, u.ReferredBy, boolToInt(u.RefBonusPaid), boolToInt(u.Whitelisted), u.RefEarned, boolToInt(u.WebApproved), boolToInt(u.WebDenied), u.TrialResets, u.SessEpoch, boolToInt(u.RefOnPay))
+		u.SubExpireAt, u.NotifyKind, u.NotifySent, u.Balance, u.ReferredBy, boolToInt(u.RefBonusPaid), boolToInt(u.Whitelisted), u.RefEarned, boolToInt(u.WebApproved), boolToInt(u.WebDenied), u.TrialResets, u.SessEpoch, boolToInt(u.RefOnPay), boolToInt(u.GiftEntry))
 	if err != nil {
 		return err
 	}
@@ -2713,6 +2773,15 @@ func (b *base) SetWebDenied(ctx context.Context, tgID int64, denied bool) error 
 	return err
 }
 
+// SetGiftEntry отмечает аккаунт, пришедший по ссылке подарка.
+func (b *base) SetGiftEntry(ctx context.Context, tgID int64, on bool) error {
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	_, err := b.db.ExecContext(ctx,
+		"UPDATE users SET gift_entry = "+b.ph(1)+" WHERE telegram_id = "+b.ph(2),
+		boolToInt(on), tgID)
+	return err
+}
+
 func (b *base) GetWebUserByEmail(ctx context.Context, email string) (*model.WebUser, error) {
 	u := &model.WebUser{}
 	err := b.db.QueryRowContext(ctx,
@@ -2966,21 +3035,191 @@ func (b *base) CreateInvite(ctx context.Context, inv *model.Invite) error {
 	if inv.Grant == "" {
 		inv.Grant = model.InviteGrantAccess
 	}
+	if inv.Gift() && inv.GiftState == "" {
+		inv.GiftState = model.GiftStateAvailable
+	}
+	if !inv.Gift() {
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		_, err := b.db.ExecContext(ctx,
+			"INSERT INTO invites (code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind) "+
+				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
+			inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant)
+		return err
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-	_, err := b.db.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO invites (code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind) "+
 			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
-		inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant)
-	return err
+		inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant); err != nil {
+		return err
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO gift_invites (code, gift_batch, gift_number, gift_state, gift_recipient, gift_activated_at) "+
+			"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+")",
+		inv.Code, inv.GiftBatch, inv.GiftNumber, inv.GiftState, inv.GiftRecipient, inv.GiftActivatedAt); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CreateGiftBatch сохраняет партию подарков целиком одной транзакцией:
+// номера выдаются из gift_counters последовательно и без сброса между
+// партиями, коды уникальны по первичному ключу invites. Ошибка любого шага
+// откатывает и номера, и все строки партии.
+func (b *base) CreateGiftBatch(ctx context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error) {
+	if count <= 0 || len(codes) != count {
+		return nil, errors.New("storage: неверный размер партии подарков")
+	}
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx,
+		"INSERT INTO gift_counters (id, last_number) VALUES (1, 0) ON CONFLICT (id) DO NOTHING"); err != nil {
+		return nil, err
+	}
+	// Счётчик не может отставать от уже существующих номеров (например,
+	// после переноса базы или ручной вставки в тестах).
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE gift_counters SET last_number = (SELECT COALESCE(MAX(gift_number), 0) FROM gift_invites) "+
+			"WHERE id = 1 AND last_number < (SELECT COALESCE(MAX(gift_number), 0) FROM gift_invites)"); err != nil {
+		return nil, err
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE gift_counters SET last_number = last_number + "+b.ph(1)+" WHERE id = 1", count); err != nil {
+		return nil, err
+	}
+	var last int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT last_number FROM gift_counters WHERE id = 1").Scan(&last); err != nil {
+		return nil, err
+	}
+	first := int(last) - count + 1
+	out := make([]model.Invite, 0, count)
+	for i, code := range codes {
+		inv := model.Invite{
+			Code:       code,
+			MaxUses:    1,
+			ExpiresAt:  expiresAt,
+			CreatedAt:  createdAt,
+			Grant:      model.InviteGrantGift,
+			GiftBatch:  batchID,
+			GiftNumber: first + i,
+			GiftState:  model.GiftStateAvailable,
+		}
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO invites (code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind) "+
+				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+", "+b.ph(7)+", "+b.ph(8)+", "+b.ph(9)+")",
+			inv.Code, inv.MaxUses, inv.Used, inv.ExpiresAt, inv.CreatedAt, boolToInt(inv.Revoked), inv.Note, inv.CreatedBy, inv.Grant); err != nil {
+			return nil, err
+		}
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO gift_invites (code, gift_batch, gift_number, gift_state, gift_recipient, gift_activated_at) "+
+				"VALUES ("+b.ph(1)+", "+b.ph(2)+", "+b.ph(3)+", "+b.ph(4)+", "+b.ph(5)+", "+b.ph(6)+")",
+			inv.Code, inv.GiftBatch, inv.GiftNumber, inv.GiftState, inv.GiftRecipient, inv.GiftActivatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ListGiftBatch — подарки одной партии по возрастанию номера.
+func (b *base) ListGiftBatch(ctx context.Context, batchID string) ([]model.Invite, error) {
+	return b.queryInvites(ctx,
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.grant_kind = 'gift' AND g.gift_batch = "+b.ph(1)+" ORDER BY g.gift_number ASC, i.code ASC", batchID)
+}
+
+// GetGiftByNumber — подарок по номеру из TXT. Номер не даёт права на
+// активацию и не заменяет код.
+func (b *base) GetGiftByNumber(ctx context.Context, number int) (*model.Invite, error) {
+	if number <= 0 {
+		return nil, nil
+	}
+	inv, err := scanInvite(b.db.QueryRowContext(ctx,
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.grant_kind = 'gift' AND g.gift_number = "+b.ph(1), number))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &inv, nil
+}
+
+// RevokeGift отзывает доступный подарок: обе ссылки перестают действовать,
+// остальные подарки не меняются. Активированный подарок остаётся в истории.
+func (b *base) RevokeGift(ctx context.Context, code string) (bool, error) {
+	tx, err := b.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Сначала захватываем строку приглашения: резервирование активации тоже
+	// блокирует её, поэтому отзыв и выдача сериализуются, и активная попытка
+	// не может проскочить между проверкой и записью.
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE invites SET revoked = revoked WHERE code = "+b.ph(1), code); err != nil {
+		return false, err
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	res, err := tx.ExecContext(ctx,
+		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1)+
+			" AND grant_kind = 'gift' AND revoked = 0 AND used = 0"+
+			" AND NOT EXISTS (SELECT 1 FROM gift_invites g WHERE g.code = "+b.ph(2)+
+			" AND (g.gift_state = 'activated' OR g.gift_activated_at <> '' OR g.gift_recipient <> 0))"+
+			" AND NOT EXISTS (SELECT 1 FROM gift_attempts ga WHERE ga.code = "+b.ph(3)+
+			" AND ga.state IN ('reserved', 'uncertain'))"+
+			" AND (expires_at = '' OR expires_at > "+b.ph(4)+")",
+		code, code, code, nowStr())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE gift_invites SET gift_state = 'revoked' WHERE code = "+b.ph(1)+
+			" AND gift_state <> 'activated' AND gift_activated_at = '' AND gift_recipient = 0", code); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // inviteCols — колонки приглашения в порядке scanInvite.
-const inviteCols = "code, max_uses, used, expires_at, created_at, revoked, note, created_by, grant_kind"
+const inviteCols = "i.code, i.max_uses, i.used, i.expires_at, i.created_at, i.revoked, i.note, i.created_by, i.grant_kind, " +
+	"COALESCE(g.gift_batch, ''), COALESCE(g.gift_number, 0), COALESCE(g.gift_state, ''), COALESCE(g.gift_recipient, 0), COALESCE(g.gift_activated_at, '')"
+
+// inviteFrom — источник приглашения вместе с полями подарка.
+const inviteFrom = " FROM invites i LEFT JOIN gift_invites g ON g.code = i.code"
 
 func scanInvite(sc interface{ Scan(...any) error }) (model.Invite, error) {
 	var inv model.Invite
 	var revoked int
-	err := sc.Scan(&inv.Code, &inv.MaxUses, &inv.Used, &inv.ExpiresAt, &inv.CreatedAt, &revoked, &inv.Note, &inv.CreatedBy, &inv.Grant)
+	err := sc.Scan(&inv.Code, &inv.MaxUses, &inv.Used, &inv.ExpiresAt, &inv.CreatedAt, &revoked, &inv.Note, &inv.CreatedBy, &inv.Grant,
+		&inv.GiftBatch, &inv.GiftNumber, &inv.GiftState, &inv.GiftRecipient, &inv.GiftActivatedAt)
 	inv.Revoked = revoked != 0
 	return inv, err
 }
@@ -3004,7 +3243,7 @@ func (b *base) queryInvites(ctx context.Context, q string, args ...any) ([]model
 
 func (b *base) GetInvite(ctx context.Context, code string) (*model.Invite, error) {
 	inv, err := scanInvite(b.db.QueryRowContext(ctx,
-		"SELECT "+inviteCols+" FROM invites WHERE code = "+b.ph(1), code))
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.code = "+b.ph(1), code))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -3015,13 +3254,13 @@ func (b *base) GetInvite(ctx context.Context, code string) (*model.Invite, error
 }
 
 func (b *base) ListInvites(ctx context.Context) ([]model.Invite, error) {
-	return b.queryInvites(ctx, "SELECT "+inviteCols+" FROM invites ORDER BY created_at DESC")
+	return b.queryInvites(ctx, "SELECT "+inviteCols+inviteFrom+" ORDER BY i.created_at DESC")
 }
 
-// ListInvitesBy — Приглашения одного Автора, свежие первыми.
+// ListInvitesBy — Приглашения одного Автора, свежие первыми (без подарков).
 func (b *base) ListInvitesBy(ctx context.Context, author int64) ([]model.Invite, error) {
 	return b.queryInvites(ctx,
-		"SELECT "+inviteCols+" FROM invites WHERE created_by = "+b.ph(1)+" ORDER BY created_at DESC, code", author)
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.created_by = "+b.ph(1)+" AND COALESCE(i.grant_kind, '') <> 'gift' ORDER BY i.created_at DESC, i.code", author)
 }
 
 // UseInvite тратит одну активацию приглашения и записывает, кто пришёл.
@@ -3052,9 +3291,11 @@ func (b *base) UseInvite(ctx context.Context, code string, telegramID int64, ope
 	if open && added == 0 {
 		return false, nil
 	}
-	q := "UPDATE invites SET used = used + 1 WHERE code = " + b.ph(1) + " AND revoked = 0"
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	q := "UPDATE invites SET used = used + 1 WHERE code = " + b.ph(1) + " AND revoked = 0 AND grant_kind <> 'gift'"
 	args := []any{code}
 	if !open {
+		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
 		q += " AND (max_uses <= 0 OR used < max_uses) AND (expires_at = '' OR expires_at > " + b.ph(2) + ")"
 		args = append(args, nowStr())
 	}
@@ -3145,7 +3386,7 @@ func (b *base) UserInviteStats(ctx context.Context) (model.UserInviteStats, erro
 func (b *base) RevokeInvite(ctx context.Context, code string) error {
 	_, err := b.db.ExecContext(ctx,
 		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1), code)
+		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1)+" AND COALESCE(grant_kind, '') <> 'gift'", code)
 	return err
 }
 
@@ -3155,11 +3396,21 @@ func (b *base) DeleteInvite(ctx context.Context, code string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM invite_uses WHERE code = "+b.ph(1), code); err != nil {
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	res, err := tx.ExecContext(ctx,
+		"DELETE FROM invites WHERE code = "+b.ph(1)+" AND COALESCE(grant_kind, '') <> 'gift'", code)
+	if err != nil {
 		return err
 	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return tx.Commit()
+	}
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-	if _, err := tx.ExecContext(ctx, "DELETE FROM invites WHERE code = "+b.ph(1), code); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM invite_uses WHERE code = "+b.ph(1), code); err != nil {
 		return err
 	}
 	return tx.Commit()

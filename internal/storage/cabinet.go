@@ -147,11 +147,11 @@ func (b *base) AccountFootprint(ctx context.Context, tgID int64) (AccountFootpri
 	var fp AccountFootprint
 	var balance, referredBy, refEarned int64
 	var subExp, trial, terms sql.NullString
-	var whitelisted, approved, denied, p2pApproved, trialResets int
+	var whitelisted, approved, denied, p2pApproved, trialResets, giftEntry int
 	err := b.db.QueryRowContext(ctx,
 		"SELECT balance, sub_expire_at, trial_used_at, terms_accepted_at, referred_by, ref_earned, "+
-			"whitelisted, web_approved, web_denied, p2p_approved, trial_resets FROM users WHERE telegram_id = "+b.ph(1), tgID).
-		Scan(&balance, &subExp, &trial, &terms, &referredBy, &refEarned, &whitelisted, &approved, &denied, &p2pApproved, &trialResets)
+			"whitelisted, web_approved, web_denied, p2p_approved, trial_resets, gift_entry FROM users WHERE telegram_id = "+b.ph(1), tgID).
+		Scan(&balance, &subExp, &trial, &terms, &referredBy, &refEarned, &whitelisted, &approved, &denied, &p2pApproved, &trialResets, &giftEntry)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		// Строки нет — идентификатор свободен, но историю всё равно проверяем:
@@ -162,7 +162,7 @@ func (b *base) AccountFootprint(ctx context.Context, tgID int64) (AccountFootpri
 		fp.HasRow = true
 		fp.Active = balance != 0 || subExp.String != "" || trial.String != "" || terms.String != "" ||
 			referredBy != 0 || refEarned != 0 || whitelisted != 0 || approved != 0 || denied != 0 ||
-			p2pApproved != 0 || trialResets != 0
+			p2pApproved != 0 || trialResets != 0 || giftEntry != 0
 	}
 	if fp.Active {
 		return fp, nil
@@ -173,6 +173,9 @@ func (b *base) AccountFootprint(ctx context.Context, tgID int64) (AccountFootpri
 		"SELECT COUNT(*) FROM promo_redemptions WHERE telegram_id = ",
 		"SELECT COUNT(*) FROM autopay WHERE telegram_id = ",
 		"SELECT COUNT(*) FROM web_users WHERE tg_id = ",
+		"SELECT COUNT(*) FROM gift_invites WHERE gift_recipient = ",
+		"SELECT COUNT(*) FROM gift_attempts WHERE tg_id = ",
+		"SELECT COUNT(*) FROM gift_attempt_accounts WHERE account_id = ",
 	} {
 		var n int
 		if err := b.db.QueryRowContext(ctx, q+b.ph(1), tgID).Scan(&n); err != nil {
@@ -211,6 +214,12 @@ var accountTables = []struct{ table, col string }{
 	// вставали на паузу. И его собственная активация — для учёта владельца.
 	{"invites", "created_by"},
 	{"invite_uses", "telegram_id"},
+	// Получатель подарка переезжает вместе с аккаунтом при привязке Telegram.
+	{"gift_invites", "gift_recipient"},
+	// Попытка активации подарка (включая её исход и срок) принадлежит тому же
+	// получателю: после переезда повторная ссылка и сверка узнают его по новому
+	// идентификатору.
+	{"gift_attempts", "tg_id"},
 }
 
 // MoveAccount переносит аккаунт с одного идентификатора на другой одной

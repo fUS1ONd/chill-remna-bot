@@ -40,6 +40,17 @@ type fakeMini struct {
 
 	accessAsked   int
 	approvalAsked int
+	// giftCode, giftResp — что дошло до GiftPreview и что он вернул.
+	giftCode   string
+	giftViewer int64
+	giftResp   GiftPreviewDTO
+	// giftEntry — аккаунт пришёл по ссылке подарка и ему открыт только
+	// ограниченный путь до активации; giftActivate* — что дошло до активации.
+	giftEntry         bool
+	giftActivateCode  string
+	giftActivateCalls int
+	giftActivateResp  GiftActivateDTO
+	verifySent        int
 }
 
 const fakeBotToken = "123456:TESTTOKEN"
@@ -106,7 +117,9 @@ func (f *fakeMini) CabinetEmailRegister(_ context.Context, _, _, start string) (
 	f.start = start
 	return -9, nil
 }
-func (f *fakeMini) CabinetEmailLogin(context.Context, string, string) (int64, error) { return -9, nil }
+func (f *fakeMini) CabinetEmailLogin(context.Context, string, string, string) (int64, error) {
+	return -9, nil
+}
 
 func gateServer(t *testing.T, f *fakeMini) http.Handler {
 	t.Helper()

@@ -118,6 +118,8 @@ func (s *Server) mux() *http.ServeMux {
 	mux.HandleFunc("GET /brand/logo", s.handleBrandLogo)
 	mux.HandleFunc("GET /brand/logo-dark", s.handleBrandLogo)
 	mux.HandleFunc("GET /api/cabinet/config", s.handleCabinetConfig)
+	mux.HandleFunc("GET /api/cabinet/gift", s.handleCabinetGift)
+	mux.HandleFunc("POST /api/cabinet/gift/activate", s.handleCabinetGiftActivate)
 	mux.HandleFunc("POST /api/cabinet/auth/telegram", s.handleCabinetTelegramAuth)
 	mux.HandleFunc("POST /api/cabinet/auth/register", s.handleCabinetRegister)
 	mux.HandleFunc("POST /api/cabinet/auth/login", s.handleCabinetLogin)

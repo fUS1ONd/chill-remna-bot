@@ -136,6 +136,9 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 	ctx = remnawave.WithLookupMemo(ctx)
 	panel := a.panelClient()
 	var dto web.MiniSubDTO
+	if q := a.giftUpgradeInfo(ctx, tgID); q.Active || q.Expired {
+		dto.Gift = miniGiftDTO(a.lang(tgID), q)
+	}
 	if panel == nil {
 		return dto
 	}
@@ -146,6 +149,9 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 	url, expireAt := snap.URL, snap.ExpireAt
 	dto.Active = true
 	dto.Status = snap.Status
+	if strings.EqualFold(snap.Status, remnawave.StatusDisabled) {
+		dto.Gift = nil
+	}
 	dto.SubURL = a.rewriteSub(url)
 	dto.TrafficOK = true
 	dto.TrafficUsed = snap.TrafficUsed
@@ -167,6 +173,9 @@ func (a *App) MiniSubscription(ctx context.Context, tgID int64) web.MiniSubDTO {
 		dto.Eternal = true
 	} else if t, err := time.Parse(time.RFC3339, expireAt); err == nil {
 		dto.ExpireTS = t.Unix()
+	}
+	if dto.Gift != nil && dto.Gift.Active {
+		dto.GiftUntil = formatGiftDeadline(expireAt)
 	}
 	if info, dok := panel.DevicesByTelegramID(ctx, tgID); dok {
 		info = a.withHwidDefault(ctx, info)
@@ -222,6 +231,9 @@ func (a *App) MiniPlans(ctx context.Context, tgID int64) web.MiniPlansDTO {
 	// Свой тариф в режиме «по ссылке» витрина прячет, но продлевать его
 	// человек вправе — как из чата по кнопке «Продлить».
 	pc := a.miniPlanCtx(ctx, tgID)
+	if gift := miniGiftDTO(pc.lang, pc.gift); gift != nil {
+		dto.Gift = gift
+	}
 	if own := a.ownLinkPlan(ctx, pc.own); own != nil {
 		plans = append(plans, *own)
 	}
@@ -251,6 +263,8 @@ type miniPlanCtxT struct {
 	// hwid — лимит устройств по умолчанию из панели, для сроков без своего.
 	hwid   remnawave.HwidDefaults
 	hwidOK bool
+	// gift — активный подарок и остаток его срока.
+	gift giftUpgradeQuote
 }
 
 func (a *App) miniPlanCtx(ctx context.Context, tgID int64) miniPlanCtxT {
@@ -264,6 +278,7 @@ func (a *App) miniPlanCtx(ctx context.Context, tgID int64) miniPlanCtxT {
 	if a.store != nil {
 		if u, _ := a.store.GetUser(ctx, tgID); u != nil {
 			pc.oldSnap, pc.oldExpire = u.Snapshot, u.SubExpireAt
+			pc.gift = giftUpgradeFromUser(u, a.serverNow(), 0, 0)
 		}
 	}
 	pc.own = planCodeOf(pc.oldSnap)
@@ -345,8 +360,20 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 			// Зачёт остатка при смене тарифа — та же математика, что
 			// применит финализация (см. plans_switch.go).
 			SwitchDays: switchCredit(pc.oldSnap, pc.oldExpire, a.planSnapshotOf(p, d, d.Months)),
+			BalanceOK:  a.saleGridCurrency(&sale{Plan: p, D: d, Months: d.Months}),
 		})
 		last := &pd.Durations[len(pd.Durations)-1]
+		if (pc.gift.Active || pc.gift.Expired) && !p.IsTraffic() {
+			var final time.Time
+			if pc.gift.Active {
+				final = pc.gift.ExpireAt.AddDate(0, d.Months, 0)
+			} else {
+				final = pc.gift.Now.AddDate(0, d.Months, 0)
+			}
+			last.GiftFinalExpireAt = final.Format(time.RFC3339)
+			last.GiftFinalDate = formatGiftUpgradeDate(final, lang)
+			last.GiftTerms = giftUpgradeStorefrontTerms(lang, pc.gift, d.Months)
+		}
 		if showServers {
 			last.Servers = g.hosts
 		}
@@ -368,6 +395,24 @@ func (a *App) miniPlanDTO(ctx context.Context, tgID int64, p *model.Plan, pc min
 		pd.Durations[bestIdx].Best = !a.webUICfg().HideBest
 	}
 	return pd, len(pd.Durations) > 0
+}
+
+// miniGiftDTO — представление подарка для мини-аппа и кабинета: витрина,
+// карточка подписки и подтверждение. nil — подарка у человека нет или он уже
+// перешёл на платный тариф.
+func miniGiftDTO(lang string, q giftUpgradeQuote) *web.MiniGiftDTO {
+	if !q.Active && !q.Expired {
+		return nil
+	}
+	return &web.MiniGiftDTO{
+		Active:        q.Active,
+		Expired:       q.Expired,
+		RemainingDays: q.RemainingDays,
+		ExpireAt:      q.ExpireAt.Format(time.RFC3339),
+		ExpireDate:    formatGiftUpgradeDate(q.ExpireAt, lang),
+		UntilDate:     formatGiftUntilDate(q.ExpireAt, lang),
+		Terms:         giftUpgradeStorefrontTerms(lang, q, 1),
+	}
 }
 
 // MiniTrial activates the free trial (mirrors activateTrial's core). Read of
@@ -516,11 +561,20 @@ func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months 
 	if a.store == nil {
 		return web.MiniActionDTO{Error: "хранилище недоступно"}
 	}
+	giftTerms, giftActive := a.giftUpgradeSale(ctx, tgID, s)
+	giftBefore := giftTerms.Quote
 	res := a.payBalance(ctx, tgID, s, true, a.miniBalanceDiscr(ctx, tgID, s))
 	lang := a.lang(tgID)
+	upgrade := func(ok, insufficient, failed bool, costK int64, finalExpire string) *web.MiniUpgradeDTO {
+		if !giftActive {
+			return nil
+		}
+		return a.miniGiftUpgradeDTO(ctx, lang, tgID, s, giftTerms, giftBefore, ok, insufficient, failed, costK, finalExpire)
+	}
 	switch res.kind {
 	case balIssued:
 		out := web.MiniActionDTO{OK: true, Done: true, SubURL: res.link, ExpireAt: formatExpire(res.expireAt, lang)}
+		out.Upgrade = upgrade(true, false, false, res.kopecks, res.expireAt)
 		if s.Pack != nil {
 			out.Message = stripHTMLTags(i18n.T(lang, "mini.pack_done", s.Pack.GB))
 		}
@@ -534,11 +588,64 @@ func (a *App) MiniCheckout(ctx context.Context, tgID int64, plan string, months 
 	case balAlready:
 		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.already_bought"))}
 	case balNoFunds:
+		if giftActive {
+			bal := a.userBalance(ctx, tgID)
+			shortfall := res.kopecks - bal
+			if shortfall < 0 {
+				shortfall = 0
+			}
+			return web.MiniActionDTO{
+				Error:   stripHTMLTags(giftUpgradeInsufficientTitle(lang, shortfall)),
+				Upgrade: upgrade(false, true, false, res.kopecks, ""),
+			}
+		}
 		return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.no_funds"))}
 	case balDeductFailed, balFailed:
+		if giftActive {
+			return web.MiniActionDTO{
+				Error:   stripHTMLTags(giftUpgradeFailedTitle(lang)),
+				Upgrade: upgrade(false, false, true, res.kopecks, ""),
+			}
+		}
 		return web.MiniActionDTO{Error: stripHTMLTags(a.clientErr(ctx, tgID, "мини-апп", res.err))}
 	}
 	return web.MiniActionDTO{Error: stripHTMLTags(i18n.T(lang, "mini.plan_unavailable"))}
+}
+
+func (a *App) miniGiftUpgradeDTO(ctx context.Context, lang string, tgID int64, s *sale, terms giftUpgradeTerms, gift giftUpgradeQuote, ok, insufficient, failed bool, costK int64, finalExpire string) *web.MiniUpgradeDTO {
+	if costK <= 0 {
+		costK = terms.PriceK
+	}
+	balanceK := a.userBalance(ctx, tgID)
+	final := gift.FinalExpireAt
+	if finalExpire != "" {
+		if t, err := time.Parse(time.RFC3339, finalExpire); err == nil {
+			final = t.UTC()
+		}
+	}
+	dto := &web.MiniUpgradeDTO{
+		OK:             ok,
+		PlanCode:       s.planCode(),
+		PlanName:       terms.PlanName,
+		Months:         s.Months,
+		FinalExpireAt:  final.Format(time.RFC3339),
+		FinalDate:      formatGiftUpgradeDate(final, lang),
+		GiftDays:       gift.RemainingDays,
+		GiftUntilAt:    gift.ExpireAt.Format(time.RFC3339),
+		GiftUntilDate:  formatGiftUpgradeDate(gift.ExpireAt, lang),
+		GiftUntilShort: formatGiftUpgradeShortDate(gift.ExpireAt, lang),
+		TrafficGB:      terms.TrafficGB,
+		Devices:        terms.Devices,
+		CostKopecks:    costK,
+		BalanceKopecks: balanceK,
+		Insufficient:   insufficient,
+		Failed:         failed,
+		GiftExpired:    gift.Expired,
+	}
+	if insufficient && costK > balanceK {
+		dto.ShortfallKopecks = costK - balanceK
+	}
+	return dto
 }
 
 // buyCooldown — сколько после выдачи повтор той же покупки считается двойным

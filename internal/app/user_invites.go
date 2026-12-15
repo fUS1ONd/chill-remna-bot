@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -67,6 +68,21 @@ func (a *App) canInviteFriends(ctx context.Context, chatID int64) bool {
 		!a.userBlocked(ctx, chatID) && a.accessGranted(ctx, chatID)
 }
 
+// userInviteGiftLocked — закрыто ли создание новых приглашений акцией
+// подарка. Считается по текущему и известным связанным аккаунтам; ошибка
+// чтения не трактуется как «ограничения нет».
+func (a *App) userInviteGiftLocked(ctx context.Context, chatID int64) (bool, error) {
+	if a.store == nil {
+		return false, errors.New("хранилище недоступно")
+	}
+	locked, err := a.store.InviteGiftHold(ctx, chatID)
+	if err != nil {
+		a.log.Warn("user invite: проверка ограничения подарка", "tg_id", chatID, "err", err)
+		return false, err
+	}
+	return locked, nil
+}
+
 // userInviteQuota — сколько у Автора активных Приглашений и сколько он создал
 // за последние сутки.
 func userInviteQuota(list []model.Invite, now time.Time) (active, today int) {
@@ -87,6 +103,13 @@ func userInviteQuota(list []model.Invite, now time.Time) (active, today int) {
 func (a *App) createUserInvite(ctx context.Context, chatID int64) (*model.Invite, string) {
 	if !a.canInviteFriends(ctx, chatID) {
 		return nil, "uinv.not_allowed"
+	}
+	locked, err := a.userInviteGiftLocked(ctx, chatID)
+	if err != nil {
+		return nil, "uinv.fail"
+	}
+	if locked {
+		return nil, "uinv.gift_lock"
 	}
 	a.userInviteMu.Lock()
 	defer a.userInviteMu.Unlock()
@@ -115,7 +138,7 @@ func (a *App) createUserInvite(ctx context.Context, chatID int64) (*model.Invite
 		a.log.Warn("user invite: создание", "tg_id", chatID, "err", err)
 		return nil, "uinv.fail"
 	}
-	a.log.Info("user invite: создано", "tg_id", chatID, "code", inv.Code)
+	a.log.Info("user invite: создано", "tg_id", chatID)
 	return inv, ""
 }
 
@@ -189,6 +212,12 @@ func (a *App) showUserInvites(ctx context.Context, chatID int64, notice string) 
 			[][]models.InlineKeyboardButton{backHomeRow(lang)})
 		return
 	}
+	locked, err := a.userInviteGiftLocked(ctx, chatID)
+	if err != nil {
+		a.sendKBSection(ctx, chatID, assets.SectionReferral, i18n.T(lang, "uinv.fail"),
+			[][]models.InlineKeyboardButton{backHomeRow(lang)})
+		return
+	}
 	list, err := a.store.ListInvitesBy(ctx, chatID)
 	if err != nil {
 		a.log.Warn("user invite: список", "tg_id", chatID, "err", err)
@@ -203,6 +232,20 @@ func (a *App) showUserInvites(ctx context.Context, chatID int64, notice string) 
 		b.WriteString(notice)
 		b.WriteString("\n\n")
 	}
+	if locked {
+		if active == 0 {
+			b.WriteString(i18n.T(lang, "uinv.empty_title"))
+		} else {
+			b.WriteString(i18n.T(lang, "uinv.lock_title"))
+		}
+		b.WriteString("\n\n")
+		b.WriteString(i18n.T(lang, "uinv.gift_lock"))
+		rows := a.appendActiveInvites(ctx, lang, list, now, &b)
+		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "uinv.btn_plans"), "menu:buy")})
+		rows = append(rows, backHomeRow(lang))
+		a.sendKBSection(ctx, chatID, assets.SectionReferral, b.String(), rows)
+		return
+	}
 	b.WriteString(i18n.T(lang, "uinv.title"))
 	if bonus := a.userInviteBonus(ctx, chatID, lang); bonus != "" {
 		b.WriteString("\n\n")
@@ -210,6 +253,17 @@ func (a *App) showUserInvites(ctx context.Context, chatID int64, notice string) 
 	}
 	b.WriteString("\n\n")
 	b.WriteString(i18n.T(lang, "uinv.rules", int(userInviteTTL/(24*time.Hour)), active, userInviteMaxActive))
+	rows := a.appendActiveInvites(ctx, lang, list, now, &b)
+	if active < userInviteMaxActive {
+		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "uinv.btn_new"), cbUserInvite+":new")})
+	}
+	rows = append(rows, backHomeRow(lang))
+	a.sendKBSection(ctx, chatID, assets.SectionReferral, b.String(), rows)
+}
+
+// appendActiveInvites дописывает в текст активные Приглашения Автора и
+// возвращает ряды кнопок «Поделиться»/«Отозвать» для них.
+func (a *App) appendActiveInvites(ctx context.Context, lang string, list []model.Invite, now time.Time, b *strings.Builder) [][]models.InlineKeyboardButton {
 	var rows [][]models.InlineKeyboardButton
 	n := 0
 	for i := range list {
@@ -231,11 +285,19 @@ func (a *App) showUserInvites(ctx context.Context, chatID int64, notice string) 
 		row = append(row, btn(i18n.T(lang, "uinv.btn_revoke", n), cbUserInvite+":revoke:"+inv.Code))
 		rows = append(rows, row)
 	}
-	if active < userInviteMaxActive {
-		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "uinv.btn_new"), cbUserInvite+":new")})
+	return rows
+}
+
+// showUserInviteLockRefusal — экран отказа по старой кнопке создания, пока
+// действует ограничение акции подарка.
+func (a *App) showUserInviteLockRefusal(ctx context.Context, chatID int64) {
+	lang := a.lang(chatID)
+	text := i18n.T(lang, "uinv.not_created_title") + "\n\n" + i18n.T(lang, "uinv.gift_lock")
+	rows := [][]models.InlineKeyboardButton{
+		{btn(i18n.T(lang, "uinv.btn_mine"), cbUserInvite)},
+		{btn(i18n.T(lang, "uinv.btn_plans"), "menu:buy")},
 	}
-	rows = append(rows, backHomeRow(lang))
-	a.sendKBSection(ctx, chatID, assets.SectionReferral, b.String(), rows)
+	a.sendKBSection(ctx, chatID, assets.SectionReferral, text, rows)
 }
 
 // userInviteRefusal — текст отказа createUserInvite по его ключу.
@@ -258,7 +320,7 @@ func (a *App) revokeUserInvite(ctx context.Context, chatID int64, code string) b
 	}
 	ok, err := a.store.RevokeInviteBy(ctx, code, chatID)
 	if err != nil {
-		a.log.Warn("user invite: отзыв", "tg_id", chatID, "code", code, "err", err)
+		a.log.Warn("user invite: отзыв", "tg_id", chatID, "err", err)
 	}
 	return ok
 }
@@ -270,6 +332,10 @@ func (a *App) onUserInvite(ctx context.Context, chatID int64, val string) {
 	switch action {
 	case "new":
 		if _, reason := a.createUserInvite(ctx, chatID); reason != "" {
+			if reason == "uinv.gift_lock" {
+				a.showUserInviteLockRefusal(ctx, chatID)
+				return
+			}
 			a.showUserInvites(ctx, chatID, userInviteRefusal(lang, reason))
 			return
 		}

@@ -87,14 +87,14 @@ func (a *App) grantPerpetualByInvite(ctx context.Context, chatID int64, code str
 	lang := a.lang(chatID)
 	alang := a.lang(a.cfg.AdminID)
 	if err := a.grantPerpetual(ctx, chatID); err != nil {
-		a.log.Error("безлимит: подписка не выдана", "tg_id", chatID, "code", code, "err", err)
+		a.log.Error("безлимит: подписка не выдана", "tg_id", chatID, "err", err)
 		// Фоновый контекст: запрос мини-аппа мог уже отмениться, а алерт —
 		// единственный сигнал владельцу.
 		bg := a.bgContext()
 		a.notify(bg, a.cfg.AdminID, i18n.T(alang, "inv.perpetual_failed_admin", code, a.userLabelByID(bg, chatID), cutHTML(html.EscapeString(err.Error()), 200)))
 		return i18n.T(lang, "inv.perpetual_pending")
 	}
-	a.log.Info("безлимит: Бессрочная выдана", "tg_id", chatID, "code", code)
+	a.log.Info("безлимит: Бессрочная выдана", "tg_id", chatID)
 	a.notify(ctx, a.cfg.AdminID, i18n.T(alang, "inv.used_admin", code, a.userLabelByID(ctx, chatID)))
 	return i18n.T(lang, "inv.perpetual_ok")
 }

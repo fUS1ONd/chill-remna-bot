@@ -50,7 +50,7 @@ func TestCabinetRegisterInvite_GrantsAccess(t *testing.T) {
 		t.Fatalf("Автор не уведомлён: %s", fm.joined())
 	}
 	// Вход по паролю потом пускает без одобрения.
-	if _, err := a.CabinetEmailLogin(ctx, "friend@example.com", "password1"); err != nil {
+	if _, err := a.CabinetEmailLogin(ctx, "friend@example.com", "password1", ""); err != nil {
 		t.Fatalf("вход: %v", err)
 	}
 	// Человек с Доступом может приглашать сам.

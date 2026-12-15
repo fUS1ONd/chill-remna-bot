@@ -78,6 +78,8 @@ body.web .top .in{max-width:980px}
 /* карточки и списки */
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:18px;margin-top:12px;box-shadow:var(--shadow)}
 .card.flat{box-shadow:none}
+.giftcard .giftp{margin:10px 0 0;color:var(--muted);font-size:14px;line-height:1.55}
+.mail{font-weight:bold;overflow-wrap:anywhere}
 .h1{font-size:26px;font-weight:750;letter-spacing:-.5px;line-height:1.15}
 .h2{font-size:19px;font-weight:700;letter-spacing:-.3px}
 .lbl{font-size:12.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
@@ -337,6 +339,56 @@ var DESKMQ=null;try{DESKMQ=WEB&&window.matchMedia?window.matchMedia('(min-width:
 var DESK=false,SECT=null;
 var CUR=null; // текущий экран {name,arg}
 var POLL=null;
+/* Тексты экрана открытия подарка — одобренный образец 01-entry.html. */
+var GIFT_UI={
+  title:{
+    available:'🎁 30 дней VPN в подарок',
+    checking:'Проверяем подарок…',
+    no_code:'В ссылке нет кода',
+    invalid:'Подарок не найден',
+    expired:'Срок активации истёк',
+    revoked:'Подарок отозван',
+    activated:'Подарок уже активирован'
+  },
+  available1:'256 ГБ на два устройства. Без карты и автосписаний. Обход белых списков не входит.',
+  available2:'Подарок доступен, если у вас ещё не было подписки или пробного периода. Он заменяет обычный пробный период.',
+  deadline:'Активировать до {d}. 30 дней начнутся после активации.',
+  noDeadline:'30 дней начнутся после активации.',
+  checking:'Это займёт несколько секунд.',
+  no_code:'Откройте полную ссылку из сообщения с подарком.',
+  invalid:'Проверьте, что ссылка скопирована целиком, или попросите отправить её ещё раз.',
+  expired:'Забрать подарок можно было до {d}.',
+  expiredNoDeadline:'Забрать подарок больше нельзя.',
+  revoked:'Эта ссылка больше не действует. Свяжитесь с тем, кто отправил подарок.',
+  activated:'Второй раз забрать его нельзя. Если это были вы, откройте подписку в том же аккаунте.',
+  activate:'🎁 Активировать',
+  viaTelegram:'Через Telegram',
+  enterTelegram:'Войти через Telegram',
+  viaEmail:'По почте',
+  email:'Почта',
+  password:'Пароль',
+  signIn:'Войти',
+  register:'Зарегистрироваться',
+  forgot:'Забыли пароль?',
+  webNote:'Подтвердите почту, затем нажмите «Активировать». Вход сам по себе подарок не расходует.',
+  feedbackWeb:'Дальше — подтверждение почты и возврат к подарку.',
+  feedbackTelegram:'Дальше — проверка права на подарок и выдача VPN.',
+  confirmTitle:'Подтвердите почту',
+  confirmText:'Отправили ссылку на {e}. Откройте её, чтобы вернуться к подарку.',
+  confirmNote:'30 дней начнутся только после активации.',
+  resend:'Отправить письмо ещё раз',
+  sentTitle:'Письмо отправлено',
+  sentText:'Проверьте почту {e} и папку «Спам».',
+  staleTitle:'Ссылка из письма устарела',
+  staleText:'Запросите новое письмо для {e}.',
+  staleNote:'Подарок не использован.',
+  resendNew:'Отправить новое письмо',
+  verified:'Почта подтверждена.',
+  loggedText:'Вы вошли как {e}.',
+  loggedTelegram:'Вы вошли через Telegram.',
+  termsReplace:'Подарок заменяет обычный пробный период.',
+  activatePlain:'Активировать'
+};
 
 /* ---------- тексты ---------- */
 var L={ru:{
@@ -369,6 +421,7 @@ var L={ru:{
  ref:'Пригласить друга',ref_you:'Вам',ref_friend:'Другу',ref_pct:'С каждой его оплаты',ref_first:'за первую оплату друга',ref_reg:'за регистрацию друга',
  uinv_lead:'Бот закрытый: друг войдёт только по вашему приглашению.',uinv_list:'Приглашения',uinv_rules:'Приглашение одноразовое и действует %s дн. Активных: %s из %s.',
  uinv_until:'Действует до %s',uinv_new:'Создать приглашение',uinv_revoke:'Отозвать',uinv_off:'Приглашать друзей сейчас нельзя.',
+ uinv_lock:'Чтобы приглашать друзей, купите подписку. Можно оплатить с баланса.',uinv_empty:'Приглашений пока нет',uinv_not_created:'Приглашение не создано',uinv_plans:'Выбрать тариф',uinv_mine:'Мои приглашения',
  denied_title:'Бот закрытый',denied_text:'Войти можно только по приглашению от друга.',denied_other:'Войти другим аккаунтом',
  ref_count:'Приглашено',ref_earned:'Заработано',share:'Поделиться',ref_share_text:'Подключайся по моей ссылке — будет бонус 🎁',days_short:'дн.',
  devices_title:'Устройства',devices_reset:'Сбросить устройства',devices_ask:'Сбросить все устройства?\n\nОни отключатся, а ключи доступа обновятся. Чтобы снова подключиться, обновите подписку на каждом нужном устройстве.',
@@ -384,7 +437,10 @@ var L={ru:{
  theme:'Оформление',th_auto:'Авто',th_light:'Светлая',th_dark:'Тёмная',th_hint:'«Авто» повторяет тему Telegram или системы.',
  acct:'Аккаунт',email:'Почта',addr:'Адрес',verified:'подтверждён',not_verified:'не подтверждён',tg_linked:'привязан',tg_not:'не привязан',
  verify_title:'Подтвердите почту',verify_trial:'После подтверждения откроется пробный период.',verify_text:'Письмо со ссылкой отправлено на %s. Пока адрес не подтверждён, оплата и пополнение недоступны.',resend:'Отправить письмо ещё раз',mail_sent:'Письмо отправлено',
- bind_tg:'Привязать Telegram',bind_text:'После привязки в кабинет можно входить кнопкой Telegram, а бот в чате покажет эту же подписку. Ссылка подписки не изменится.',bind_ok:'Telegram привязан',bind_fail:'Не удалось привязать',
+ bind_tg:'Привязать Telegram',bind_text:'В боте появится ваша подписка. Ссылка для подключения останется прежней.',bind_ok:'Telegram привязан',bind_fail:'Не удалось привязать',
+ bind_wait_title:'Ждём подтверждения',bind_wait_text:'Подтвердите привязку в Telegram. Подписка в кабинете продолжает работать.',bind_cancel:'Отменить',
+ bind_err_title:'Telegram не привязан',bind_err_text:'Подписка осталась в кабинете. Попробуйте привязать Telegram ещё раз.',bind_retry:'Попробовать снова',my_sub:'Моя подписка',
+ bind_gift_until:'До',gift_traffic:'Осталось %s из %s ГБ',gift_devices:'Подключено устройств — %s',
  pass_change:'Сменить пароль',pass_old:'Текущий пароль',pass_new:'Новый пароль (мин. 8)',pass_new2:'Новый пароль ещё раз',pass_note:'Все остальные входы в аккаунт будут завершены.',
  pass_fill:'Заполните все поля',pass_mismatch:'Пароли не совпадают',pass_short:'Пароль слишком короткий',pass_ok:'Пароль изменён',
  logout:'Выйти',logout_hint:'Завершить вход в кабинет на этом устройстве. Подписка и баланс останутся.',login:'Вход',login_text:'Войдите через Telegram или по почте.',via_tg:'Через Telegram',tg_sign_in:'Войти через Telegram',tg_fail:'Не удалось войти через Telegram',tg_off:'Вход через Telegram сейчас недоступен',via_email:'По почте',password:'Пароль',
@@ -396,7 +452,21 @@ var L={ru:{
  month1:'месяц',month2:'месяца',month5:'месяцев',day1:'день',day2:'дня',day5:'дней',
  strat_NO_RESET:'не сбрасывается',strat_DAY:'каждый день',strat_WEEK:'каждый понедельник',strat_MONTH:'1-го числа каждого месяца',strat_MONTH_ROLLING:'каждый месяц в день подключения',
  renew_gone:'Тариф, которым вы пользовались, больше недоступен. Выберите новый — действующая подписка не пострадает.',
- plan_link_fail:'Тариф по этой ссылке недоступен',per_month:'%s / мес'
+ plan_link_fail:'Тариф по этой ссылке недоступен',per_month:'%s / мес',
+ gift_choose:'Выберите тариф',gift_confirm:'Проверьте покупку',gift_plan:'Тариф',gift_period:'Срок',gift_until:'Действует до',gift_to_pay:'К оплате',
+ gift_note:'После оплаты вы получите полный пакет трафика.',gift_pay:'Оплатить с баланса · %s',gift_back_plans:'Назад к тарифам',
+ gift_new_gb:'%s ГБ нового трафика',gift_new_unl:'Безлимитный трафик',gift_up_to_1:'до %s устройства',gift_up_to_n:'до %s устройств',gift_balance:'На балансе %s',gift_wait:'Проверяем оплату…',gift_wait_note:'Повторно платить не нужно.',
+ gift_short:'Не хватает %s',gift_short_body:'На балансе %s. Тариф «%s» стоит %s.',gift_short_note:'Пополнение само по себе не подключает тариф.',
+ gift_topup:'Пополнить баланс',gift_failed:'Оплата не прошла',gift_failed_body:'Деньги не списаны. Подарок продолжает действовать до %s.',
+ gift_retry:'Попробовать снова',gift_ok:'✅ Тариф подключён',gift_ok_plan:'«%s» действует до %s.',
+ gift_ok_keep:'Обход белых списков уже доступен. Все %s подарка сохранены.',gift_ok_charge:'С баланса списано %s. Осталось %s.',
+ gift_label:'🎁 Подарок',gift_active_badge:'Активен',gift_expired_badge:'Завершён',
+ gift_servers_note:'Обычные серверы без обхода белых списков.',gift_invite_note:'Приглашать друзей можно после первой покупки подписки.',
+ gift_expired_title:'30 дней подарка прошли',gift_expired_body:'VPN отключён с %s Выберите тариф, чтобы снова подключиться.',gift_login_kept:'Вход в аккаунт сохранён.',
+ gift_used:'Использовано',gift_of:'из',
+ gift_late_terms:'Сразу после оплаты заработает VPN с обходом белых списков.',gift_ok_bs:'Обход белых списков уже доступен.',
+ gift_failed_late:'Деньги не списаны. Можно попробовать ещё раз.',
+ gift_done:'Подключить VPN'
 },en:{
  account_title:'Account',loading_fail:'Failed to load',open_tg:'Open it from Telegram',
  back:'Back',copy:'Copy',copy_link:'Copy link',open:'Open',opening:'Opening the payment page…',gb:'GB',dev1:'device',dev2:'devices',dev5:'devices',bind_only:'Linking works only if this Telegram has no bot account yet.',choose_file:'Choose file',home:'Home',copied:'Copied',copy_fail:'Could not copy',error:'Error',done:'Done',
@@ -427,6 +497,7 @@ var L={ru:{
  ref:'Invite a friend',ref_you:'You get',ref_friend:'Your friend gets',ref_pct:'From each of their payments',ref_first:'for the friend’s first payment',ref_reg:'for the friend’s sign-up',
  uinv_lead:'This bot is invite-only: a friend can join only with your invite.',uinv_list:'Invites',uinv_rules:'An invite works once and is valid for %s days. Active: %s of %s.',
  uinv_until:'Valid until %s',uinv_new:'Create an invite',uinv_revoke:'Revoke',uinv_off:'Inviting friends is not available right now.',
+ uinv_lock:'To invite friends, buy a subscription. You can pay from your balance.',uinv_empty:'No invites yet',uinv_not_created:'Invite not created',uinv_plans:'Choose a plan',uinv_mine:'My invites',
  denied_title:'Invite-only bot',denied_text:'You can only join with an invite from a friend.',denied_other:'Sign in with another account',
  ref_count:'Invited',ref_earned:'Earned',share:'Share',ref_share_text:'Join with my link — you get a bonus 🎁',days_short:'d',
  devices_title:'Devices',devices_reset:'Reset devices',devices_ask:'Reset all devices?\n\nThey will be disconnected and access keys will change. To reconnect, update the subscription on each device you need.',
@@ -442,7 +513,10 @@ var L={ru:{
  theme:'Appearance',th_auto:'Auto',th_light:'Light',th_dark:'Dark',th_hint:'“Auto” follows Telegram or the system theme.',
  acct:'Account',email:'Email',addr:'Address',verified:'verified',not_verified:'not verified',tg_linked:'linked',tg_not:'not linked',
  verify_title:'Confirm your email',verify_trial:'After that a free trial becomes available.',verify_text:'A link was sent to %s. Until the address is confirmed, payments and top-ups are unavailable.',resend:'Send again',mail_sent:'Email sent',
- bind_tg:'Link Telegram',bind_text:'After linking you can sign in with Telegram, and the bot chat shows the same subscription. The subscription link stays the same.',bind_ok:'Telegram linked',bind_fail:'Could not link',
+ bind_tg:'Link Telegram',bind_text:'After linking, the bot will show your subscription. The connection link stays the same.',bind_ok:'Telegram linked',bind_fail:'Could not link',
+ bind_wait_title:'Waiting for confirmation',bind_wait_text:'Confirm the link in Telegram. The subscription in the cabinet keeps working.',bind_cancel:'Cancel',
+ bind_err_title:'Telegram not linked',bind_err_text:'Your subscription is still in the cabinet. Try linking Telegram again.',bind_retry:'Try again',my_sub:'My subscription',
+ bind_gift_until:'Until',gift_traffic:'Left: %s of %s GB',gift_devices:'Connected devices — %s',
  pass_change:'Change password',pass_old:'Current password',pass_new:'New password (min. 8)',pass_new2:'Repeat new password',pass_note:'All other sign-ins will be ended.',
  pass_fill:'Fill in all fields',pass_mismatch:'Passwords do not match',pass_short:'Password is too short',pass_ok:'Password changed',
  logout:'Sign out',logout_hint:'Sign out of the cabinet on this device. Your subscription and balance stay.',login:'Sign in',login_text:'Sign in with Telegram or email.',via_tg:'With Telegram',tg_sign_in:'Sign in with Telegram',tg_fail:'Could not sign in with Telegram',tg_off:'Telegram sign-in is unavailable right now',via_email:'With email',password:'Password',
@@ -454,7 +528,21 @@ var L={ru:{
  month1:'month',month2:'months',month5:'months',day1:'day',day2:'days',day5:'days',
  strat_NO_RESET:'never',strat_DAY:'every day',strat_WEEK:'every Monday',strat_MONTH:'on the 1st of every month',strat_MONTH_ROLLING:'every month on the day you joined',
  renew_gone:'The plan you used is no longer available. Pick a new one — your current subscription is not affected.',
- plan_link_fail:'The plan from this link is unavailable',per_month:'%s / mo'
+ plan_link_fail:'The plan from this link is unavailable',per_month:'%s / mo',
+ gift_choose:'Choose a plan',gift_confirm:'Review your purchase',gift_plan:'Plan',gift_period:'Term',gift_until:'Active until',gift_to_pay:'To pay',
+ gift_note:'After payment you will receive the full traffic package.',gift_pay:'Pay from balance · %s',gift_back_plans:'Back to plans',
+ gift_new_gb:'%s GB of new traffic',gift_new_unl:'Unlimited new traffic',gift_up_to_1:'up to %s device',gift_up_to_n:'up to %s devices',gift_balance:'Balance %s',gift_wait:'Checking payment…',gift_wait_note:'No need to pay again.',
+ gift_short:'Short by %s',gift_short_body:'Balance %s. The «%s» plan costs %s.',gift_short_note:'A top-up alone does not activate the plan.',
+ gift_topup:'Top up balance',gift_failed:'Payment failed',gift_failed_body:'No money was charged. The gift remains active until %s.',
+ gift_retry:'Try again',gift_ok:'✅ Plan activated',gift_ok_plan:'«%s» is active until %s.',
+ gift_ok_keep:'Bypassing blocklists is already available. All %s of the gift are kept.',gift_ok_charge:'Charged %s from balance. %s left.',
+ gift_label:'🎁 Gift',gift_active_badge:'Active',gift_expired_badge:'Ended',
+ gift_servers_note:'Regular servers without blocklist bypass.',gift_invite_note:'You can invite friends after your first subscription purchase.',
+ gift_expired_title:'30 days of the gift are over',gift_expired_body:'VPN was disabled on %s. Choose a plan to reconnect.',gift_login_kept:'Your account sign-in is kept.',
+ gift_used:'Used',gift_of:'of',
+ gift_late_terms:'VPN with blocklist bypass will work right after payment.',gift_ok_bs:'Bypassing blocklists is already available.',
+ gift_failed_late:'No money was charged. You can try again.',
+ gift_done:'Connect VPN'
 }};
 function T(k){var d=L[STATE.lang]||L.ru;var s=(k in d)?d[k]:(L.ru[k]||k);for(var i=1;i<arguments.length;i++)s=s.replace('%s',arguments[i]);return s;}
 function plural(n,a,b,c){if(STATE.lang==='en')return Math.abs(n)===1?a:c;n=Math.abs(n)%100;var d=n%10;if(n>10&&n<20)return c;if(d>1&&d<5)return b;if(d===1)return a;return c;}
@@ -592,13 +680,15 @@ function goBack(){haptic();if(!STACK.length){goHome();return;}CUR=STACK.pop();SC
 function goHome(){if(WEB&&!TOKEN){renderLogin();return;}STACK=[];CUR={name:'home'};SCREENS.home();}
 function rerender(){if(CUR)SCREENS[CUR.name](CUR.arg);}
 function startGate(x){return x&&x.name==='legalgate'&&!x.arg;}
-function sideOn(){if(DESK&&TOKEN&&BOOTING&&!STATE.me)return true;return !!(DESK&&TOKEN&&STATE.me&&CUR&&CUR.name!=='login'&&CUR.name!=='forgot'&&!startGate(CUR)&&!STACK.some(startGate));}
+function sideOn(){if(DESK&&TOKEN&&BOOTING&&!STATE.me)return true;return !!(DESK&&TOKEN&&STATE.me&&CUR&&CUR.name!=='login'&&CUR.name!=='forgot'&&CUR.name!=='gift'&&!startGate(CUR)&&!STACK.some(startGate));}
 // Раздел меню для открытого экрана; экран без своего раздела оставляет прежний.
 var SECTS={traffic:'home',packpay:'home',home:'home',plans:'plans',plan:'plans',checkout:'plans',wallet:'wallet',promo:'wallet',connect:'connect',devices:'devices',ref:'ref',uinv:'uinv',account:'account',docs:'docs',doc:'docs',theme:'account'};
 // К списку тарифов с экрана тарифа: пришли из списка — просто назад, иначе
 // список встаёт на место тарифа, и «Назад» в нём ведёт туда же, куда вёл бы.
 function toPlans(){var t=STACK[STACK.length-1];if(t&&t.name==='plans'){goBack();return;}go('plans',undefined,{replace:true});}
-function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1){go('plan',{code:STATE.plans[0].code});return;}go(name);}
+function giftMode(){return !!(STATE.gift&&(STATE.gift.active||STATE.gift.expired));}
+function giftPlansActive(){return !!(giftMode()&&STATE.plans.some(function(p){return !isTraffic(p);}));}
+function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1&&!giftPlansActive()){go('plan',{code:STATE.plans[0].code});return;}go(name);}
 function renderSide(on){
   var side=document.getElementById('side');if(!side)return;
   document.body.classList.toggle('noside',!on);
@@ -619,8 +709,8 @@ function renderSide(on){
   // Кошелька нет — на его месте промокод: иначе на широком экране код ввести негде.
   if(walletShown())h+=it('wallet',IC.wallet,T('wallet'),'navTo(\'wallet\')',rub(STATE.balanceK));
   else if(!m.perpetual)h+=it('wallet',IC.tag,T('promo'),'navTo(\'promo\')');
-  if(s.sub_url)h+=it('connect',IC.download,T('conn_title'),'navTo(\'connect\')');
-  if(s.active)h+=it('devices',IC.device,T('devices_title'),'navTo(\'devices\')',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'');
+  if(s.sub_url&&!(s.gift&&s.gift.expired))h+=it('connect',IC.download,T('conn_title'),'navTo(\'connect\')');
+  if(s.active&&!(s.gift&&s.gift.expired))h+=it('devices',IC.device,T('devices_title'),'navTo(\'devices\')',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'');
   if(m.referral_on)h+=it('ref',IC.gift,T('ref'),'navTo(\'ref\')');
   if(m.user_invites)h+=it('uinv',IC.gift,T('ref'),'navTo(\'uinv\')');
   h+=it('account',IC.user,T('acct'),'navTo(\'account\')');
@@ -671,6 +761,37 @@ function addsubBits(p){
 }
 function trafficT(d){return d&&d.traffic_gb>0?d.traffic_gb+' '+T('gb'):T('traffic_unl');}
 function planSubT(d){return (d&&d.traffic_text?d.traffic_text:trafficT(d))+(!d?'':d.devices>0?' · '+d.devices+' '+plural(d.devices,T('dev1'),T('dev2'),T('dev5')):d.devices_unlim?' · '+T('dev_unl'):'');}
+function giftLine(d){
+  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' '+T('gb')):T('traffic_unl');
+  var dv=(d&&d.devices>0)?(d.devices+' '+plural(d.devices,T('dev1'),T('dev2'),T('dev5'))):(d&&d.devices_unlim?T('dev_unl'):'');
+  return dv?gb+' · '+dv:gb;
+}
+function giftNewLine(d){
+  var tr=(d&&d.traffic_gb>0)?T('gift_new_gb',d.traffic_gb):T('gift_new_unl');
+  var n=(d&&d.devices>0)?d.devices:0;
+  var dv=n>0?plural(n,T('gift_up_to_1',n),T('gift_up_to_n',n),T('gift_up_to_n',n)):(d&&d.devices_unlim?T('dev_unl'):'');
+  return dv?tr+' · '+dv:tr;
+}
+function giftTermsFor(d){
+  var t=(d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';
+  if(!t&&STATE.gift&&STATE.gift.expired)t=T('gift_late_terms');
+  return t;
+}
+function giftStorefrontHTML(){
+  var g=STATE.gift||{},terms=g.terms||'';
+  if(!terms){STATE.plans.forEach(function(p){var d=(p.durations||[])[0];if(!terms&&d)terms=giftTermsFor(d);});}
+  if(!terms&&g.expired)terms=T('gift_late_terms');
+  var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('gift_choose'))+'</div>'+
+    '<div class="hint">'+esc(terms)+'</div><div class="hint">'+esc(T('gift_note'))+'</div><div class="plans-grid">';
+  STATE.plans.forEach(function(p){
+    if(isTraffic(p))return;
+    var ds=p.durations||[];if(!ds.length)return;
+    var d=ds[0];for(var i=0;i<ds.length;i++)if(ds[i].preferred){d=ds[i];break;}
+    h+='<button class="plan" onclick="go(\'plan\',{code:\''+jsq(p.code)+'\'})"><div class="pt"><span class="pn">'+esc(planTitle(p))+'</span><span class="pp">'+esc(price(d))+'</span></div>'+
+      '<div class="pd">'+esc(giftLine(d))+'</div></button>';
+  });
+  return h+'</div>'+promoLink();
+}
 function methods(p,d){
   var out=[];if(STATE.balanceK>0)out.push('balance');
   (STATE.methods||[]).forEach(function(m){if(m==='balance')return;if(WEB&&m==='stars')return;if(m==='tribute'&&!p.tribute)return;out.push(m);});
@@ -678,7 +799,8 @@ function methods(p,d){
 }
 function trafficMethods(list,d){var hp=!!String(d.price||'').trim();return list.filter(function(m){if(m==='tribute')return false;if(m==='stars')return d.stars>0;return hp;});}
 function apWhen(){var ap=STATE.ap||{};if(!ap.days||ap.days<=0)return T('ap_day');return T('ap_before',ap.days+' '+daysW(ap.days));}
-function gb(b){var g=(Number(b)||0)/1073741824,s=g.toFixed(1);return (s.slice(-2)==='.0'?s.slice(0,-2):s)+' '+T('gb');}
+function gbN(b){var g=(Number(b)||0)/1073741824,s=g.toFixed(1);return s.slice(-2)==='.0'?s.slice(0,-2):s;}
+function gb(b){return gbN(b)+' '+T('gb');}
 function addsubT(s){if(!s.addsub_ok)return null;if(s.addsub_off)return T('addsub_off');if(s.addsub_exhausted)return T('addsub_out');if(!s.addsub_limit)return T('unlimited');var l=Number(s.addsub_limit)-Number(s.addsub_used||0);return gb(l>0?l:0);}
 
 /* ---------- главная ---------- */
@@ -691,6 +813,34 @@ function statusBadge(s){
 }
 function subCard(){
   var s=STATE.sub||{},m=STATE.menu||{},h='';
+  var g=s.gift||null;
+  if(g&&g.expired){
+    h+='<div class="card sub"><div class="st"><span class="lbl">'+esc(T('gift_label'))+'</span><span class="badge"><span class="d"></span>'+esc(T('gift_expired_badge'))+'</span></div>';
+    h+='<div class="h2" style="margin-top:12px">'+esc(T('gift_expired_title'))+'</div>';
+    h+='<div class="hint" style="color:var(--text)">'+esc(T('gift_expired_body',g.until_date||dateS(s.expire_ts||0)))+'</div>';
+    h+='<div class="hint">'+esc(T('gift_login_kept'))+'</div>';
+    h+='<button class="btn" style="margin-top:14px" onclick="openPlans()">'+IC.tag+esc(T('choose_plan'))+'</button>';
+    h+='<div class="hint">'+esc(T('gift_invite_note'))+'</div></div>';
+    if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
+    return h;
+  }
+  if(g&&g.active){
+    var days=g.remaining_days||daysLeft(s.expire_ts||0);
+    h+='<div class="card sub"><div class="st"><span class="lbl">'+esc(T('gift_label'))+'</span><span class="badge ok"><span class="d"></span>'+esc(T('gift_active_badge'))+'</span></div>';
+    h+='<div class="days"><b>'+days+'</b><span>'+esc(daysW(days))+' '+esc(T('days_left'))+'</span></div>';
+    h+='<div class="muted small">'+esc(T('until'))+' '+esc(g.until_date||dateS(s.expire_ts||0))+'</div>';
+    var gmeta='';
+    if(s.traffic_ok){var gu=Number(s.traffic_used)||0,gl=Number(s.traffic_limit)||0;gmeta+='<span>'+esc(T('gift_used'))+': <b>'+esc(gl>0?gb(gu)+' '+T('gift_of')+' '+gb(gl):gb(gu))+'</b></span>';}
+    if(s.devices_ok)gmeta+='<span>'+esc(T('devices'))+': <b>'+esc(s.has_limit?(s.devices_used+' '+T('gift_of')+' '+s.device_limit):String(s.devices_used))+'</b></span>';
+    if(gmeta)h+='<div class="meta">'+gmeta+'</div>';
+    if(s.traffic_ok&&Number(s.traffic_limit)>0){var gp=Math.min(100,Math.round((Number(s.traffic_used)||0)*100/Number(s.traffic_limit)));h+='<div class="tbar"><i style="width:'+gp+'%"></i></div>';}
+    h+='<div class="hint">'+esc(T('gift_servers_note'))+'</div>';
+    if(s.sub_url){h+='<div class="link" onclick="copy(\''+jsq(s.sub_url)+'\')"><code>'+esc(s.sub_url)+'</code>'+IC.copy+'</div>';h+='<button class="btn" style="margin-top:12px" onclick="go(\'connect\')">'+IC.download+esc(T('gift_done'))+'</button>';}
+    h+='<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+IC.tag+esc(T('choose_plan'))+'</button>';
+    h+='<div class="hint">'+esc(T('gift_invite_note'))+'</div></div>';
+    if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
+    return h;
+  }
   if(s.active){
     h+='<div class="card sub"><div class="st"><span class="lbl">'+esc(T('sub'))+'</span>'+statusBadge(s)+'</div>';
     if(s.eternal)h+='<div class="h2" style="margin-top:10px">'+esc(T('term_eternal'))+'</div>';
@@ -698,6 +848,7 @@ function subCard(){
     else if(s.expire_at)h+='<div class="h2" style="margin-top:10px">'+esc(T('until'))+' '+esc(s.expire_at)+'</div>';
     var meta='';
     if(s.plan_title)meta+='<span>'+esc(T('plan_cur'))+': <b>'+esc(s.plan_title)+'</b></span>';
+    if(s.traffic_ok){var tu=Number(s.traffic_used)||0,tl=Number(s.traffic_limit)||0;meta+='<span>'+esc(T('traffic'))+': <b>'+esc(tl>0?gb(tu)+' / '+gb(tl):gb(tu))+'</b></span>';}
     if(s.devices_ok)meta+='<span>'+esc(T('devices'))+': <b>'+esc(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used))+'</b></span>';
     var at=addsubT(s);if(at!==null)meta+='<span>'+esc(s.addsub_name||T('addsub'))+': <b>'+esc(at)+'</b></span>';
     if(meta)h+='<div class="meta">'+meta+'</div>';
@@ -735,7 +886,7 @@ function homeList(){
   if(m.referral_on)h+=item(IC.gift,T('ref'),'','','go(\'ref\')');
   if(m.user_invites)h+=item(IC.gift,T('ref'),'','','go(\'uinv\')');
   h+=item(IC.tag,T('promo'),'','','go(\'promo\')');
-  if(s.active)h+=item(IC.device,T('devices_title'),'',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'','go(\'devices\')');
+  if(s.active&&!(s.gift&&s.gift.expired))h+=item(IC.device,T('devices_title'),'',s.devices_ok?(s.has_limit?(s.devices_used+' / '+s.device_limit):String(s.devices_used)):'','go(\'devices\')');
   h+='</div><div class="list">';
   if(legalDocs().length&&m.legal_in_menu)h+=item(IC.doc,T('docs'),'','','go(\'docs\')');
   if(m.support_url)h+=item(IC.life,T('support'),'','','openSmart(\''+jsq(m.support_url)+'\')');
@@ -762,7 +913,8 @@ SCREENS.home=function(){
 // тарифы карточками ниже. Остальное — в меню слева.
 function homeDesk(){
   var s=STATE.sub||{},right='';
-  if(s.active)right=trafficCardM(s)+devicesCardM(s);
+  var gexp=!!(s.gift&&(s.gift.active||s.gift.expired));
+  if(s.active&&!gexp)right=trafficCardM(s)+devicesCardM(s);
   var h='<div class="dgrid">'+(right?'<div class="c7">'+subCard()+'</div><div class="c5">'+right+'</div>':'<div class="c12">'+subCard()+'</div>')+'</div>';
   if(STATE.plans.length)h+='<div class="sect">'+esc(T('plans'))+'</div><div class="plans-grid">'+planCards()+'</div>';
   return h;
@@ -804,6 +956,7 @@ function whatsList(p,d){
 
 /* ---------- тарифы ---------- */
 function openPlans(){
+  if(giftPlansActive()){go('plans');return;}
   if(STATE.plans.length===1){go('plan',{code:STATE.plans[0].code});return;}
   go('plans');
 }
@@ -814,6 +967,7 @@ function openRenew(){
   openPlans();
 }
 SCREENS.plans=function(){
+  if(giftPlansActive()){view(giftStorefrontHTML());return;}
   var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('plans'))+'</div><div class="plans-grid dwide">';
   if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
   h+=planCards();
@@ -831,6 +985,7 @@ SCREENS.plan=function(a){
   var top=STATE.plans.length>1?'<button class="back keep" onclick="toPlans()">'+IC.left+esc(T('other_plans'))+'</button>':backBtn();
   var h=top+'<div style="margin-top:8px"><div class="h1">'+esc(planTitle(p))+'</div>'+(p.description?'<div class="hint">'+esc(p.description)+'</div>':'')+'</div>';
   if(p.own&&a.renew&&STATE.menu.renew_note)h+='<div class="note">'+esc(STATE.menu.renew_note)+'</div>';
+  if(giftMode()&&!isTraffic(p))h+='<div class="note"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(d))+'</div><div class="hint">'+esc(T('gift_note'))+'</div></div>';
   var hHead=h;h='';
   h+='<div class="sect">'+esc(T(isTraffic(p)?'price_lbl':'period'))+'</div>';
   ds.forEach(function(x){
@@ -873,7 +1028,7 @@ SCREENS.plan=function(a){
 function pickDur(code,m){haptic();CUR.arg.months=m;rerender();}
 function toCheckout(code,months){
   var p=planBy(code);if(!p)return;
-  if(!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
+  if(!(giftMode()&&!isTraffic(p))&&!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
   if(STATE.menu.legal_accept&&legalDocs().length){go('legalgate',{code:code,months:months});return;}
   go('checkout',{code:code,months:months});
 }
@@ -884,6 +1039,7 @@ function mNote(m){var N=(STATE.menu&&STATE.menu.pay_notes)||{};return N[m]||'';}
 var M_IC={balance:'wallet',stars:'star',yookassa:'card',cryptobot:'coins',platega:'card',heleket:'coins',tribute:'card',yoomoney:'wallet',ym:'wallet',p2p:'send'};
 SCREENS.checkout=function(a){
   var p=planBy(a.code),d=durBy(p,a.months);if(!p||!d){goHome();return;}
+  if(giftMode()&&!isTraffic(p)){giftConfirmScreen(a,p,d);return;}
   var h=backBtn()+'<div class="card" style="margin-top:8px"><span class="lbl">'+esc(planTitle(p))+' · '+esc(termW(a.months))+'</span><div class="big">'+esc(price(d))+'</div></div>';
   var hl=h+(DESK?whatsList(p,d):'');h='';
   h+='<div class="sect">'+esc(T('pay_with'))+'</div><div class="list"'+(DESK?' style="margin-top:0"':'')+'>';
@@ -898,6 +1054,58 @@ SCREENS.checkout=function(a){
   h=dsplit(hl,h);
   view(h);
 };
+function giftConfirmScreen(a,p,d){
+  var terms=giftTermsFor(d),bal=STATE.balanceK||0,finalDate=d.gift_final_date||'';
+  var h=backBtn()+'<div class="card" style="margin-top:8px"><div class="h2">'+esc(T('gift_confirm'))+'</div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_plan'))+'</span><span class="v">«'+esc(planTitle(p))+'»</span></div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_period'))+'</span><span class="v">'+esc(termW(a.months))+'</span></div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_until'))+'</span><span class="v">'+esc(finalDate)+'</span></div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_to_pay'))+'</span><span class="v">'+esc(price(d))+'</span></div>'+
+    '<div class="hint">'+esc(terms)+'</div>'+
+    '<div class="hint" style="color:var(--text)">'+esc(giftNewLine(d))+'</div>'+
+    '<div class="hint">'+esc(T('gift_balance',rub(bal)))+'</div>'+
+    (d.balance_ok!==false?'<button class="btn" style="margin-top:12px" onclick="pay(\''+jsq(a.code)+'\','+a.months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">'+esc(T('gift_pay',price(d)))+'</button>':'')+'</div>';
+  var ms=methods(p,d).filter(function(m){return m!=='balance';});
+  if(ms.length){
+    h+='<div class="sect">'+esc(T('pay_with'))+'</div><div class="list">';
+    ms.forEach(function(m){
+      var sub=mNote(m);
+      h+='<button class="item" onclick="pay(\''+jsq(a.code)+'\','+a.months+',\''+jsq(m)+'\',this,\''+jsq(String(d.price||''))+'\')"><span class="ic">'+IC[M_IC[m]||'card']+'</span><span class="tx"><div class="t">'+esc(mName(m))+'</div>'+(sub?'<div class="s" style="white-space:pre-line;overflow-wrap:anywhere">'+esc(sub)+'</div>':'')+'</span>'+CHEV+'</button>';
+    });
+    h+='</div>';
+  }
+  if(STATE.menu&&STATE.menu.legal_on_pay&&legalDocs().length)h+='<div class="hint">'+esc(T('legal_pay'))+' '+legalLinks()+'.</div>';
+  h+='<button class="btn ghost" style="margin-top:12px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button>';
+  view(h);
+}
+function giftResultScreen(kind,u,code,months){
+  var h='';
+  if(kind==='ok'){
+    var days=u.gift_days||0;
+    var okNote=(u.gift_expired||days<1)?T('gift_ok_bs'):T('gift_ok_keep',days+' '+daysW(days));
+    h='<div class="card center" style="margin-top:18px"><div class="h2">'+esc(T('gift_ok'))+'</div>'+
+      '<div class="hint" style="font-size:15px;color:var(--text)">'+esc(T('gift_ok_plan',u.plan_name,u.final_date))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(okNote)+'</div>'+
+      '<div class="hint">'+esc(T('gift_ok_charge',rub(u.cost_kopecks),rub(u.balance_kopecks)))+'</div>'+
+      '<button class="btn" style="margin-top:12px" onclick="refresh().then(function(){go(\'connect\')},goHome)">'+esc(T('gift_done'))+'</button>'+
+      '<button class="btn ghost" style="margin-top:8px" onclick="refresh().then(goHome,goHome)">'+esc(T('home'))+'</button></div>';
+  }else if(kind==='short'){
+    h='<div class="card" style="margin-top:18px"><div class="h2">'+esc(T('gift_short',rub(u.shortfall_kopecks)))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(T('gift_short_body',rub(u.balance_kopecks),u.plan_name,rub(u.cost_kopecks)))+'</div>'+
+      '<div class="hint">'+esc(T('gift_short_note'))+'</div>'+
+      (STATE.menu&&STATE.menu.topup_on?'<button class="btn" style="margin-top:12px" onclick="go(\'wallet\')">'+esc(T('gift_topup'))+'</button>':'')+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
+  }else{
+    var failedBody=u.gift_expired?T('gift_failed_late'):T('gift_failed_body',u.gift_until_short||'');
+    h='<div class="card" style="margin-top:18px"><div class="h2">'+esc(T('gift_failed'))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(failedBody)+'</div>'+
+      '<button class="btn" style="margin-top:12px" onclick="giftRetryCheckout(\''+jsq(code)+'\','+months+')">'+esc(T('gift_retry'))+'</button>'+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
+  }
+  if(kind==='ok'){STATE.gift=null;view(h);return;}
+  view(backBtn()+h);
+}
+function giftRetryCheckout(code,months){go('checkout',{code:code,months:months},{replace:true});}
 /* Браузер пускает новую вкладку только прямо в обработчике нажатия: после
    ожидания ответа сервера (счёт создаётся не мгновенно) window.open уже
    блокируется. Поэтому в кабинете вкладка открывается сразу по нажатию, а
@@ -914,9 +1122,26 @@ function payTabGo(w,url){
 }
 async function pay(code,months,method,el,shown,pack){
   haptic();busy(el,true);
+  var pObj=planBy(code);
+  var giftBal=!!(method==='balance'&&giftMode()&&!pack&&!(pObj&&isTraffic(pObj)));
   var tab=(method==='balance'||method==='p2p')?null:payTab();
+  if(giftBal){
+    view('<div class="card center" style="margin-top:18px"><div class="spin"></div><div class="h2" style="margin-top:14px">'+esc(T('gift_wait'))+'</div><div class="hint">'+esc(T('gift_wait_note'))+'</div></div>');
+  }
   try{
     var r=await post('/api/miniapp/checkout',{plan:code,months:months,method:method,price:shown||'',p2p_inapp:true,pack:pack||''});
+    if(giftBal&&r.upgrade){
+      if(r.upgrade.ok){haptic('ok');giftResultScreen('ok',r.upgrade,code,months);}
+      else if(r.upgrade.insufficient){haptic('err');giftResultScreen('short',r.upgrade,code,months);}
+      else if(r.upgrade.failed){haptic('err');giftResultScreen('failed',r.upgrade,code,months);}
+      else{toast(r.error||T('pay_fail'),'err');giftRetryCheckout(code,months);}
+      return;
+    }
+    if(giftBal&&!(r.ok&&(r.sub_url||r.done))){
+      toast(r.error||T('pay_fail'),'err');
+      giftRetryCheckout(code,months);
+      return;
+    }
     if(r.ok&&r.pay_url&&payTabGo(tab,r.pay_url)){tab=null;guardOn();go('wait',{url:r.pay_url,since:r.issued_at});return;}
     if(r.ok&&(r.sub_url||r.done)){toast(r.message||T('paid_ok'),'ok');await refresh();goHome();return;}
     if(r.ok&&r.p2p_card){if(r.message)toast(r.message);go('p2p',{card:r.p2p_card,amount:r.p2p_amount,req:r.p2p_req_id,topup:!!r.p2p_topup},{replace:true});return;}
@@ -929,7 +1154,7 @@ async function pay(code,months,method,el,shown,pack){
     if(r.redirect){toast(r.message||T('pay_fail'));return;}
     toast(r.error||T('pay_fail'),'err');
     if(r.error&&/цен|price/i.test(r.error))refresh().then(rerender,function(){});
-  }catch(e){toast(e.message||T('error'),'err');}
+  }catch(e){if(giftBal){toast(e.message||T('error'),'err');giftRetryCheckout(code,months);}else{toast(e.message||T('error'),'err');}}
   finally{payTabDrop(tab);busy(el,false);}
 }
 
@@ -1171,8 +1396,32 @@ SCREENS.uinv=async function(a){
   if(!a.d){view(backBtn()+'<div class="sk" style="height:260px"></div>');
     try{a.d=await api('/api/miniapp/invites');}catch(e){if(e.denied){renderDenied(e.message);return;}a.d={error:e.message||T('loading_fail')};}
     if(!CUR||CUR.arg!==a)return;}
-  var d=a.d,h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>';
-  if(!d.allowed){view(h+'<div class="card empty">'+esc(d.error||T('uinv_off'))+'</div>');return;}
+  var d=a.d,lt=d.lock_message||T('uinv_lock'),invs=d.invites||[];
+  if(d.not_created){
+    view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('uinv_not_created'))+'</div><div class="hint">'+esc(lt)+'</div>'+
+      '<div class="stack" style="margin-top:14px"><button class="btn" onclick="go(\'uinv\',{},{replace:true})">'+IC.users+esc(T('uinv_mine'))+'</button>'+
+      '<button class="btn sec" onclick="openPlans()">'+IC.tag+esc(T('uinv_plans'))+'</button></div>');
+    return;
+  }
+  if(!d.allowed){
+    view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>'+
+      '<div class="card empty">'+esc(d.error||T('uinv_off'))+'</div>');
+    return;
+  }
+  if(d.locked){
+    var lh=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(invs.length?T('uinv_list'):T('uinv_empty'))+'</div><div class="hint">'+esc(lt)+'</div>';
+    invs.forEach(function(x,i){
+      var ref='CUR.arg.d.invites['+i+']';
+      lh+='<div class="card"><div class="link" style="margin-top:0" onclick="copy('+ref+'.share_text)"><code>'+esc(x.link||x.cabinet_link||x.code)+'</code>'+IC.copy+'</div>'+
+        '<div class="hint">'+esc(T('uinv_until',x.expire_at))+'</div><div class="row2" style="margin-top:12px">';
+      if(!WEB&&x.share_url)lh+='<button class="btn" onclick="openSmart('+ref+'.share_url)">'+IC.send+esc(T('share'))+'</button>';
+      else lh+='<button class="btn" onclick="copy('+ref+'.share_text)">'+IC.copy+esc(T('copy'))+'</button>';
+      lh+='<button class="btn sec" onclick="uinvAct(\'revoke\','+ref+'.code,this)">'+esc(T('uinv_revoke'))+'</button></div></div>';
+    });
+    lh+='<button class="btn" style="margin-top:12px" onclick="openPlans()">'+IC.tag+esc(T('uinv_plans'))+'</button>';
+    view(lh);return;
+  }
+  var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>';
   var b=d.bonus,val=function(kind,v){return kind==='days'?(v+' '+T('days_short')):(v+' ₽');};
   if(b){
     h+='<div class="list"><div class="kv"><span class="k">'+esc(T('ref_you'))+'</span><span class="v">'+esc(val(b.bonus_kind,b.bonus_value))+' <span class="muted small" style="font-weight:500">'+esc(b.on_first_pay?T('ref_first'):T('ref_reg'))+'</span></span></div>';
@@ -1386,7 +1635,27 @@ SCREENS.account=async function(){
   if(a.email){h+='<div class="kv"><span class="k">'+esc(T('email'))+'</span><span class="v">'+esc(a.email)+'</span></div><div class="kv"><span class="k">'+esc(T('addr'))+'</span><span class="v" style="color:'+(a.email_verified?'var(--ok)':'var(--bad)')+'">'+esc(a.email_verified?T('verified'):T('not_verified'))+'</span></div>';}
   h+='<div class="kv"><span class="k">Telegram</span><span class="v" style="overflow-wrap:anywhere">'+esc(a.tg_linked?(a.tg_name||T('tg_linked')):T('tg_not'))+'</span></div></div>';
   if(a.email&&!a.email_verified&&a.mail_on)h+='<button class="btn sec" style="margin-top:12px" onclick="resend(this)">'+esc(T('resend'))+'</button>';
-  if(!a.tg_linked)h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_text'))+'</div><div class="hint">'+esc(T('bind_only'))+'</div><div class="tgw" id="tgbind"></div></div>';
+  var bs=STATE.bindState||'idle';
+  if(!a.tg_linked){
+    if(bs==='waiting'){
+      h+='<div class="sect">'+esc(T('bind_wait_title'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_wait_text'))+'</div><button class="btn sec" style="margin-top:12px" onclick="bindCancel()">'+esc(T('bind_cancel'))+'</button></div>';
+    }else if(bs==='error'){
+      h+='<div class="sect">'+esc(T('bind_err_title'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_err_text'))+'</div><div class="stack" style="margin-top:12px"><button class="btn" onclick="bindRetry()">'+esc(T('bind_retry'))+'</button><button class="btn sec" onclick="goHome()">'+esc(T('my_sub'))+'</button></div></div>';
+    }else{
+      h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_text'))+'</div><div class="hint">'+esc(T('bind_only'))+'</div><div class="tgw" id="tgbind"></div></div>';
+    }
+  }else if(bs==='done'){
+    var ds=STATE.sub||{},details='';
+    if(ds.active){
+      var du=Number(ds.traffic_used)||0,dl=Number(ds.traffic_limit)||0;
+      details+='<div class="hint" style="margin-top:8px">'+esc(T('bind_gift_until'))+' '+esc(ds.gift_until||ds.expire_at||'')+'</div>';
+      if(ds.traffic_ok)details+='<div class="hint">'+esc(dl>0?T('gift_traffic',gbN(Math.max(0,dl-du)),gbN(dl)):T('traffic_unl'))+'</div>';
+      if(ds.devices_ok)details+='<div class="hint">'+esc(T('gift_devices',ds.has_limit?((Number(ds.devices_used)||0)+' '+T('gift_of')+' '+ds.device_limit):String(Number(ds.devices_used)||0)))+'</div>';
+      if(ds.gift&&ds.gift.active)details+='<div class="hint">'+esc(T('gift_servers_note'))+'</div>';
+    }
+    h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="t" style="font-weight:650">'+esc(T('bind_ok'))+'</div>'+details+
+      '<button class="btn" style="margin-top:12px" onclick="go(\'connect\')">'+IC.download+esc(T('gift_done'))+'</button></div>';
+  }
   var hl=h;h='';
   if(a.has_password)h+='<div class="sect">'+esc(T('pass_change'))+'</div><div class="card flat stack" style="margin-top:0"><input id="pw0" class="field" type="password" autocomplete="current-password" placeholder="'+esc(T('pass_old'))+'"><input id="pw1" class="field" type="password" autocomplete="new-password" placeholder="'+esc(T('pass_new'))+'"><input id="pw2" class="field" type="password" autocomplete="new-password" placeholder="'+esc(T('pass_new2'))+'"><button class="btn" onclick="changePass(this)">'+esc(T('save'))+'</button><div class="hint">'+esc(T('pass_note'))+'</div></div>';
   if(DESK&&!a.has_password)h+='<div class="card"><div class="t" style="font-weight:650">'+esc(T('logout'))+'</div><div class="hint">'+esc(T('logout_hint'))+'</div>'+
@@ -1394,7 +1663,7 @@ SCREENS.account=async function(){
   else h+='<button class="btn danger" style="margin-top:16px" onclick="logout()">'+IC.logout+esc(T('logout'))+'</button>';
   h=dsplit(hl,h);
   view(h);
-  if(!a.tg_linked)mountTG('tgbind','onTGBind',T('bind_tg'));
+  if(!a.tg_linked&&bs==='idle')mountTG('tgbind','onTGBind',T('bind_tg'));
 };
 // Кнопка входа Telegram: новая библиотека telegram-login.js, если в конфиге
 // есть client_id (так решил админ), иначе прежний виджет telegram-widget.js —
@@ -1425,7 +1694,16 @@ function mountTG(id,fn,label){
   if(TG_CFG){put(TG_CFG);return;}
   api('/api/cabinet/config').then(function(c){TG_CFG=c;put(c);},function(){});
 }
-window.onTGBind=function(body){post('/api/cabinet/tg/bind',body).then(function(r){if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);toast(T('bind_ok'),'ok');STATE.acct=null;boot();return;}toast(T('bind_fail'),'err');}).catch(function(e){toast(e.message||T('bind_fail'),'err');});};
+function bindCancel(){STATE.bindState='idle';rerender();}
+function bindRetry(){STATE.bindState='idle';rerender();}
+window.onTGBind=function(body){
+  STATE.bindState='waiting';if(CUR&&CUR.name==='account')rerender();
+  post('/api/cabinet/tg/bind',body).then(function(r){
+    if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);haptic('ok');toast(T('bind_ok'),'ok');STATE.acct=null;STATE.bindState='done';boot().then(function(){if(TOKEN)go('account');});return;}
+    if(STATE.bindState!=='waiting')return;
+    STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(T('bind_fail'),'err');
+  }).catch(function(e){if(STATE.bindState!=='waiting')return;STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(e.message||T('bind_fail'),'err');});
+};
 async function changePass(el){
   var v=function(i){var e=document.getElementById(i);return e?e.value:'';};
   var o=v('pw0'),n=v('pw1'),n2=v('pw2');
@@ -1435,7 +1713,148 @@ async function changePass(el){
   catch(e){toast(e.message||T('error'),'err');}
   busy(el,false);
 }
-function logout(){store('cab_tok',null);TOKEN=null;STATE={balanceK:0,methods:[],plans:[],menu:{},sub:{},lang:STATE.lang};paintBalance();renderLogin();}
+function logout(){store('cab_tok',null);TOKEN=null;STATE={balanceK:0,methods:[],plans:[],menu:{},sub:{},lang:STATE.lang,gift:null};paintBalance();renderLogin();}
+
+/* ---------- экран открытия подарка ---------- */
+function giftCardHTML(state,deadline){
+  var title=GIFT_UI.title[state]||GIFT_UI.title.invalid;
+  var h='<div class="card giftcard"><div class="lbl">🎁 Подарок</div>'+
+    '<h2 class="h2" style="margin-top:8px">'+esc(title)+'</h2>';
+  if(state==='available'){
+    h+='<p class="giftp">'+esc(GIFT_UI.available1)+'</p><p class="giftp">'+esc(GIFT_UI.available2)+'</p>'+
+      '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+  }else if(state==='expired'){
+    h+='<p class="giftp">'+esc(deadline?GIFT_UI.expired.replace('{d}',deadline):GIFT_UI.expiredNoDeadline)+'</p>';
+  }else{
+    h+='<p class="giftp">'+esc(GIFT_UI[state]||GIFT_UI.invalid)+'</p>';
+  }
+  return h+'</div>';
+}
+function giftStateCard(title,body,action){
+  return '<div class="card giftcard"><div class="lbl">🎁 Подарок</div>'+
+    '<h2 class="h2" style="margin-top:8px">'+esc(title)+'</h2>'+body+(action||'')+'</div>';
+}
+function giftMailLine(tpl,email){
+  return String(tpl||'').replace('{e}',function(){return '<span class="mail">'+esc(email||'')+'</span>';});
+}
+function giftTermsHTML(deadline){
+  return '<p class="giftp">'+esc(GIFT_UI.available1)+'</p>'+
+    '<p class="giftp">'+esc(GIFT_UI.termsReplace)+'</p>'+
+    '<p class="giftp" style="font-size:12.5px">'+esc(deadline?GIFT_UI.deadline.replace('{d}',deadline):GIFT_UI.noDeadline)+'</p>';
+}
+async function renderGiftScreen(dto,code){
+  var state=(dto&&dto.state)||'invalid';
+  var deadline=(dto&&dto.deadline)||STATE.giftDeadline||'';
+  if(dto&&dto.deadline)STATE.giftDeadline=dto.deadline;
+  var outcome=(dto&&dto.outcome)||'';
+  if(!outcome&&dto&&!dto.loading&&state==='checking'&&TOKEN)outcome='checking';
+  var outcomeHTML=outcome?giftOutcomeHTML({outcome:outcome,until:(dto&&dto.until)||'',deadline:deadline}):'';
+  STACK=[];CUR={name:'gift'};setBack(false);
+  var bal=document.getElementById('bal');if(bal){bal.style.display='none';bal.innerHTML='';}
+  renderSide(false);
+  var acct=null;
+  if(!outcomeHTML&&WEB&&TOKEN&&state==='available'){
+    try{acct=await api('/api/cabinet/account');STATE.acct=acct;}
+    catch(e){if(e&&e.status===401){TOKEN=null;store('cab_tok',null);}}
+  }
+  var h='<div class="narrow">';
+  if(outcomeHTML){
+    h+=outcomeHTML;
+  }else if(WEB&&state==='available'&&TOKEN&&acct){
+    var email=acct.email||'';
+    var tgOnly=!!(acct.tg_linked&&!acct.email);
+    var just=!!STATE.giftJustVerified;STATE.giftJustVerified=false;
+    if(!tgOnly&&!acct.email_verified){
+      if(STATE.giftVerifyError){
+        h+=giftStateCard(GIFT_UI.staleTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.staleText,email)+'</p>'+
+          '<p class="giftp muted" style="font-size:12.5px">'+esc(GIFT_UI.staleNote)+'</p>',
+          '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resendNew)+'</button>');
+      }else if(STATE.giftMailSent){
+        h+=giftStateCard(GIFT_UI.sentTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.sentText,email)+'</p>','');
+      }else{
+        h+=giftStateCard(GIFT_UI.confirmTitle,
+          '<p class="giftp">'+giftMailLine(GIFT_UI.confirmText,email)+'</p>'+
+          '<p class="giftp muted" style="font-size:12.5px">'+esc(GIFT_UI.confirmNote)+'</p>',
+          '<button class="btn" style="margin-top:12px" onclick="giftResend(this)">'+esc(GIFT_UI.resend)+'</button>');
+      }
+    }else{
+      var intro=tgOnly?'<p class="giftp">'+esc(GIFT_UI.loggedTelegram)+'</p>':
+        (just?'<p class="giftp">'+esc(GIFT_UI.verified)+'</p>':'<p class="giftp">'+giftMailLine(GIFT_UI.loggedText,email)+'</p>');
+      h+=giftStateCard(GIFT_UI.title.available,
+        intro+
+        giftTermsHTML(deadline)+
+        '<button class="btn" style="margin-top:12px" onclick="giftActivate(this)">'+esc(GIFT_UI.activatePlain)+'</button>'+
+        '<div id="giftFeedback" class="hint center"></div>','');
+    }
+  }else if(state==='available'){
+    h+=giftCardHTML(state,deadline);
+    if(!TOKEN){
+      h+='<div class="sect">'+esc(GIFT_UI.viaTelegram)+'</div><div class="card flat" style="margin-top:0"><div class="tgw" id="tglogin" style="margin-top:0"></div></div>'+
+        '<div class="sect">'+esc(GIFT_UI.viaEmail)+'</div><div class="card flat stack" style="margin-top:0">'+
+        '<input id="le" class="field" type="email" autocomplete="email" placeholder="'+esc(GIFT_UI.email)+'">'+
+        '<input id="lp" class="field" type="password" autocomplete="current-password" placeholder="'+esc(GIFT_UI.password)+'">'+
+        '<button class="btn" onclick="cabAuth(\'login\',this)">'+esc(GIFT_UI.signIn)+'</button>'+
+        '<button class="btn sec" onclick="cabAuth(\'register\',this)">'+esc(GIFT_UI.register)+'</button>'+
+        '<button class="btn ghost" onclick="go(\'forgot\')">'+esc(GIFT_UI.forgot)+'</button>'+
+        '<div class="hint">'+esc(GIFT_UI.webNote)+'</div></div>';
+    }else{
+      h+='<button class="btn" style="margin-top:12px" onclick="giftWebNext(this)">'+esc(GIFT_UI.activate)+'</button>'+
+        '<div id="giftFeedback" class="hint center"></div>';
+    }
+  }else{
+    h+=giftCardHTML(state,deadline);
+  }
+  h+='</div>';
+  view(h);
+  if(!outcomeHTML&&state==='available'&&!TOKEN){
+    var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
+    if(!document.getElementById('le'))return;
+    mountChat(cfg.chat_src);
+    TG_CFG=cfg;
+    if(cfg.client_id||cfg.bot_username)mountTG('tglogin','onTGAuth',GIFT_UI.enterTelegram);
+  }
+}
+function giftWebNext(el){
+  var f=document.getElementById('giftFeedback');
+  if(f)f.textContent=TOKEN?GIFT_UI.feedbackTelegram:GIFT_UI.feedbackWeb;
+}
+async function giftResend(el){
+  haptic('tap');busy(el,true);
+  try{
+    await post('/api/cabinet/email/verify/send',{});
+    STATE.giftMailSent=true;STATE.giftVerifyError=false;
+    await renderGiftScreen({state:'available'},STATE.giftCode);
+  }catch(e){haptic('err');toast(e.message||T('error'),'err');busy(el,false);}
+}
+async function giftActivate(el,statusCheck){
+  haptic('tap');busy(el,true);
+  await renderGiftScreen({state:'checking',outcome:statusCheck?'status_checking':'activating'},STATE.giftCode);
+  try{
+    var r=await post('/api/cabinet/gift/activate',{code:STATE.giftCode||''});
+    STATE.giftMailSent=false;STATE.giftVerifyError=false;STATE.giftJustVerified=false;
+    if(r&&!r.outcome&&r.state&&r.state!=='available')r.outcome=r.state;
+    if(r&&(r.outcome==='gift_activated'||r.outcome==='already_owned')){
+      store('cab_start',null);
+    }
+    await renderGiftScreen(r||{state:'invalid'},STATE.giftCode);
+  }catch(e){
+    haptic('err');
+    if(e&&e.status===403&&/почт/i.test(e.message||'')){
+      STATE.acct=null;STATE.giftJustVerified=false;
+      await renderGiftScreen({state:'available'},STATE.giftCode);return;
+    }
+    if(e&&e.status===401)return;
+    toast(e.message||T('error'),'err');
+    if(statusCheck){await renderGiftScreen({state:'checking',outcome:'checking'},STATE.giftCode);return;}
+    await renderGiftScreen({state:'available'},STATE.giftCode);return;
+  }
+  busy(el,false);
+}
+async function giftOpenConnect(){await boot();if(TOKEN&&CUR&&CUR.name==='home')go('connect');}
+function giftOpenSub(){boot();}
+function giftStatusCheck(el){return giftActivate(el,true);}
 
 /* ---------- вход в кабинет ---------- */
 async function renderLogin(){
@@ -1465,8 +1884,9 @@ async function cabAuth(kind,el){
   if(!em||!pw){toast(T('fill_login'),'err');return;}
   busy(el,true);
   // Регистрация несёт параметр ссылки: по нему новичок привязывается к
-  // пригласившему (вход его не использует).
-  var body={email:em,password:pw};if(kind==='register'){var st=serverStart(load('cab_start'));if(st)body.start=st;}
+  // пригласившему, а существующий pending-аккаунт по подарку попадает в
+  // ограниченный путь.
+  var body={email:em,password:pw};var st=serverStart(load('cab_start'));if(st)body.start=st;
   try{var r=await post('/api/cabinet/auth/'+kind,body);if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);boot();return;}toast(T('login_fail'),'err');}
   catch(x){toast(x.message||T('login_fail'),'err');}
   busy(el,false);
@@ -1498,6 +1918,7 @@ async function refresh(){
   var fresh=((plans&&plans.plans)||[]).concat(((plans&&plans.traffic)||[]).filter(function(p){return !webStarsOnly((p.durations||[])[0]);}));
   var extra=(STATE.plans||[]).filter(function(p){return p.link&&!fresh.some(function(q){return q.code===p.code;});});
   STATE.me=me;STATE.menu=menu||{};STATE.sub=sub||{};STATE.plans=fresh.concat(extra);STATE.plansNotice=(plans&&plans.notice)||'';
+  STATE.gift=(plans&&plans.gift)||null;
   STATE.balanceK=me.balance_kopecks||0;STATE.methods=menu.pay_methods||[];STATE.me_name=me.name||'';STATE.me_email=me.email||'';
   if(me.lang&&L[me.lang])STATE.lang=me.lang;
   try{STATE.ap=await api('/api/miniapp/autopay');}catch(e){STATE.ap=null;}
@@ -1530,12 +1951,30 @@ async function boot(){
   try{
     var start='';
     if(WEB){
+      STATE.giftVerifyError=false;STATE.giftMailSent=false;STATE.giftJustVerified=false;
       var q=new URLSearchParams(location.search);
+      var gi=giftURLInv();
       var sp=startParams();if(sp)store('cab_start',sp);
-      var vt=q.get('verify');if(vt){dropQuery();try{await post('/api/cabinet/email/verify',{token:vt});toast(T('email_ok'),'ok');}catch(e){toast(e.message||T('link_bad'),'err');}}
+      var vt=q.get('verify');if(vt){dropQuery();try{await post('/api/cabinet/email/verify',{token:vt});STATE.giftJustVerified=true;toast(T('email_ok'),'ok');}catch(e){STATE.giftVerifyError=true;toast(e.message||T('link_bad'),'err');}STATE.acct=null;}
       var rt=q.get('reset');if(rt){dropQuery();openReset(rt);return;}
-      if(sp)dropQuery();
+      if(sp||gi)dropQuery();
       if(!TOKEN)TOKEN=load('cab_tok');
+      var giftCode=null;
+      if(gi)giftCode=gi.code;
+      else{var gs=giftStartInv(load('cab_start'));if(gs!==null)giftCode=gs;}
+      if(giftCode!==null){
+        NOFX=true;
+        await renderGiftScreen({state:'checking',loading:true},giftCode);
+        var gdto;try{gdto=await giftPreview(giftCode);}catch(e){gdto={state:'invalid'};}
+        if(!(gdto&&gdto.invite)){
+          var st=(gdto&&gdto.state)||'invalid';
+          if(st!=='available'&&st!=='checking')store('cab_start',null);
+          STATE.giftCode=giftCode;
+          STATE.giftDeadline=(gdto&&gdto.deadline)||'';
+          await renderGiftScreen(gdto||{state:'invalid'},giftCode);
+          return;
+        }
+      }
       if(!TOKEN){NOFX=true;renderLogin();return;}
       start=load('cab_start')||'';
     }else{

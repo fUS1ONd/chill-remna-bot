@@ -53,6 +53,7 @@ func rlBucket(r *http.Request) string {
 		p == "/api/miniapp/checkout",
 		p == "/api/miniapp/topup",
 		p == "/api/miniapp/trial",
+		p == "/api/cabinet/gift/activate",
 		p == "/api/cabinet/p2p/screenshot",
 		p == "/api/miniapp/devices/reset":
 		// Деньги и дорогие действия: перебор промокодов — это прямой убыток,

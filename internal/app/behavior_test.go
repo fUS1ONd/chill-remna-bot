@@ -83,6 +83,8 @@ type fakeMsg struct {
 	cbData []string
 	// lastKB — ряды кнопок последнего сообщения с клавиатурой.
 	lastKB [][]models.InlineKeyboardButton
+	// fileErr — чем Telegram ответит SendFile (TXT-документ подарков).
+	fileErr error
 	// failBanner — картинка (file_id/ссылка), на которой SendBanner отвечает
 	// отказом; failAllBanners — отказ на любой картинке.
 	failBanner     string
@@ -230,6 +232,9 @@ func (f *fakeMsg) AnswerCallbackText(_ context.Context, _ string, text string) {
 func (f *fakeMsg) SendFile(_ context.Context, chatID int64, name string, data []byte, caption string, rows [][]models.InlineKeyboardButton) (int, error) {
 	if f.forbidden != nil && f.forbidden[chatID] {
 		return 0, bot.ErrorForbidden
+	}
+	if f.fileErr != nil {
+		return 0, f.fileErr
 	}
 	f.recordKB(rows)
 	f.mu.Lock()
@@ -476,8 +481,16 @@ type fakeStore struct {
 	wlIDs      map[int64]bool
 	invites    map[string]*model.Invite
 	inviteUses []model.InviteUse
-	autopays   map[int64]*model.AutoPay
-	seq        int64
+	giftSeq    int
+	// giftAttempts/giftAttemptAccounts — попытки активации подарков и занятые
+	// ими аккаунты (текущий и связанные).
+	giftAttempts        map[string]*model.GiftAttempt
+	giftAttemptAccounts map[int64]string
+	// revokeGiftErr — чем ответит отзыв подарка: проверка экрана ошибки и
+	// редактирования секрета в журнале.
+	revokeGiftErr error
+	autopays      map[int64]*model.AutoPay
+	seq           int64
 	// receipts — чеки «Мой налог» по ключу «провайдер/id платежа».
 	receipts map[string]*model.Receipt
 	// addPaymentErr — пока задана, запись платежа падает не по дублю.
@@ -559,6 +572,9 @@ func (s *fakeStore) CreateInvite(_ context.Context, inv *model.Invite) error {
 	if inv.Grant == "" {
 		inv.Grant = model.InviteGrantAccess
 	}
+	if inv.Gift() && inv.GiftState == "" {
+		inv.GiftState = model.GiftStateAvailable
+	}
 	if inv.CreatedAt == "" {
 		inv.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -567,7 +583,65 @@ func (s *fakeStore) CreateInvite(_ context.Context, inv *model.Invite) error {
 	}
 	cp := *inv
 	s.invites[inv.Code] = &cp
+	if inv.Gift() && inv.GiftNumber > s.giftSeq {
+		s.giftSeq = inv.GiftNumber
+	}
 	return nil
+}
+
+func (s *fakeStore) CreateGiftBatch(_ context.Context, batchID string, count int, createdAt, expiresAt string, codes []string) ([]model.Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if count <= 0 || len(codes) != count {
+		return nil, fmt.Errorf("неверный размер партии подарков")
+	}
+	if s.invites == nil {
+		s.invites = map[string]*model.Invite{}
+	}
+	maxNum := s.giftSeq
+	for _, inv := range s.invites {
+		if inv.GiftNumber > maxNum {
+			maxNum = inv.GiftNumber
+		}
+	}
+	seen := map[string]bool{}
+	for _, code := range codes {
+		if _, ok := s.invites[code]; ok || seen[code] {
+			return nil, fmt.Errorf("дублирующийся код подарка")
+		}
+		seen[code] = true
+	}
+	out := make([]model.Invite, 0, count)
+	for i, code := range codes {
+		inv := model.Invite{
+			Code:       code,
+			MaxUses:    1,
+			ExpiresAt:  expiresAt,
+			CreatedAt:  createdAt,
+			Grant:      model.InviteGrantGift,
+			GiftBatch:  batchID,
+			GiftNumber: maxNum + 1 + i,
+			GiftState:  model.GiftStateAvailable,
+		}
+		cp := inv
+		s.invites[code] = &cp
+		out = append(out, inv)
+	}
+	s.giftSeq = maxNum + count
+	return out, nil
+}
+
+func (s *fakeStore) ListGiftBatch(_ context.Context, batchID string) ([]model.Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []model.Invite
+	for _, inv := range s.invites {
+		if inv.Gift() && inv.GiftBatch == batchID {
+			out = append(out, *inv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].GiftNumber < out[j].GiftNumber })
+	return out, nil
 }
 
 func (s *fakeStore) GetInvite(_ context.Context, code string) (*model.Invite, error) {
@@ -580,12 +654,52 @@ func (s *fakeStore) GetInvite(_ context.Context, code string) (*model.Invite, er
 	return &cp, nil
 }
 
+func (s *fakeStore) GetGiftByNumber(_ context.Context, number int) (*model.Invite, error) {
+	if number <= 0 {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, inv := range s.invites {
+		if inv.Gift() && inv.GiftNumber == number {
+			cp := *inv
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *fakeStore) RevokeGift(_ context.Context, code string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revokeGiftErr != nil {
+		return false, s.revokeGiftErr
+	}
+	inv := s.invites[code]
+	if inv == nil || !inv.Gift() || inv.Revoked || inv.Used > 0 ||
+		inv.GiftState == model.GiftStateActivated || inv.GiftActivatedAt != "" || inv.GiftRecipient != 0 {
+		return false, nil
+	}
+	if att := s.giftAttempts[code]; att != nil &&
+		(att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
+		return false, nil
+	}
+	if inv.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339, inv.ExpiresAt); err == nil && !exp.After(time.Now().UTC()) {
+			return false, nil
+		}
+	}
+	inv.Revoked = true
+	inv.GiftState = model.GiftStateRevoked
+	return true, nil
+}
+
 func (s *fakeStore) ListInvitesBy(_ context.Context, author int64) ([]model.Invite, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []model.Invite
 	for _, inv := range s.invites {
-		if inv.CreatedBy == author {
+		if inv.CreatedBy == author && !inv.Gift() {
 			out = append(out, *inv)
 		}
 	}
@@ -643,7 +757,7 @@ func (s *fakeStore) UseInvite(_ context.Context, code string, telegramID int64, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inv := s.invites[code]
-	if inv == nil || inv.Revoked || (!open && !inv.Active(time.Now().UTC())) {
+	if inv == nil || inv.Gift() || inv.Revoked || (!open && !inv.Active(time.Now().UTC())) {
 		return false, nil
 	}
 	seen := false
@@ -682,13 +796,18 @@ func (s *fakeStore) InviteUses(_ context.Context, code string, limit, offset int
 func (s *fakeStore) RevokeInvite(_ context.Context, code string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if inv := s.invites[code]; inv != nil {
+	if inv := s.invites[code]; inv != nil && !inv.Gift() {
 		inv.Revoked = true
 	}
 	return nil
 }
 
 func (s *fakeStore) DeleteInvite(_ context.Context, code string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if inv := s.invites[code]; inv == nil || inv.Gift() {
+		return nil
+	}
 	delete(s.invites, code)
 	kept := s.inviteUses[:0]
 	for _, u := range s.inviteUses {
@@ -698,6 +817,111 @@ func (s *fakeStore) DeleteInvite(_ context.Context, code string) error {
 	}
 	s.inviteUses = kept
 	return nil
+}
+
+// GiftHistory — тот же обход связей и истории, что и в настоящем хранилище:
+// текущий идентификатор, связанные через web_users/prev_tg_id, блокировки,
+// триал, подписки и прежние подарки.
+func (s *fakeStore) GiftHistory(_ context.Context, tgID int64) (storage.GiftHistory, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.giftHistoryLocked(tgID)
+}
+
+// InviteGiftHold — та же проверка, что и в настоящем хранилище: подарок и
+// успешная покупка подписки ищутся по текущему и связанным аккаунтам.
+func (s *fakeStore) InviteGiftHold(_ context.Context, tgID int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, err := s.giftHistoryLocked(tgID)
+	if err != nil {
+		return false, err
+	}
+	if !h.GiftUsed {
+		return false, nil
+	}
+	for _, id := range h.IDs {
+		for _, p := range s.pays {
+			if p == nil || p.TelegramID != id || p.Status != model.PaymentPaid || p.Months <= 0 ||
+				p.Method == model.PayMethodTrial || p.Method == model.PayMethodGrant ||
+				p.Comment == "remnashop" || p.Snapshot.IsTraffic() {
+				continue
+			}
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (s *fakeStore) giftHistoryLocked(tgID int64) (storage.GiftHistory, error) {
+	var h storage.GiftHistory
+	if tgID == 0 {
+		return h, errors.New("gift history: пустой идентификатор аккаунта")
+	}
+	seen := map[int64]bool{tgID: true}
+	ids := []int64{tgID}
+	frontier := []int64{tgID}
+	for len(frontier) > 0 {
+		var next []int64
+		for _, id := range frontier {
+			for _, wu := range s.webUsers {
+				if wu == nil || (wu.TgID != id && (wu.PrevTgID == 0 || wu.PrevTgID != id)) {
+					continue
+				}
+				for _, cand := range []int64{wu.TgID, wu.PrevTgID} {
+					if cand == 0 || seen[cand] {
+						continue
+					}
+					seen[cand] = true
+					ids = append(ids, cand)
+					next = append(next, cand)
+				}
+			}
+		}
+		frontier = next
+	}
+	h.IDs = ids
+	for _, id := range ids {
+		if u := s.users[id]; u != nil {
+			if u.Blocked || u.WebDenied {
+				h.Blocked = true
+			}
+			if u.TrialUsedAt != "" {
+				h.TrialUsed = true
+			}
+			if u.SubExpireAt != "" {
+				if u.NotifyKind == "trial" {
+					h.TrialUsed = true
+				} else {
+					h.Subscribed = true
+				}
+			}
+			if u.Snapshot != nil {
+				h.Subscribed = true
+			}
+		}
+		for _, p := range s.pays {
+			if p == nil || p.TelegramID != id {
+				continue
+			}
+			if p.Status != model.PaymentPaid && p.Status != model.PaymentRefunded {
+				continue
+			}
+			if p.Method == model.PayMethodTrial {
+				h.TrialUsed = true
+				continue
+			}
+			if p.Months > 0 {
+				h.Subscribed = true
+			}
+		}
+		for _, inv := range s.invites {
+			if inv != nil && inv.GiftRecipient == id {
+				h.GiftUsed = true
+			}
+		}
+	}
+	return h, nil
 }
 
 func (s *fakeStore) SetAutoPay(_ context.Context, ap *model.AutoPay) error {
@@ -1772,7 +1996,7 @@ func (s *fakeStore) AccountFootprint(_ context.Context, tgID int64) (storage.Acc
 	if u := s.users[tgID]; u != nil {
 		fp.HasRow = true
 		fp.Active = u.Balance != 0 || u.SubExpireAt != "" || u.TrialUsedAt != "" || u.TermsAcceptedAt != "" ||
-			u.ReferredBy != 0 || u.RefEarned != 0 || u.Whitelisted || u.WebApproved || u.WebDenied || u.P2PApproved
+			u.ReferredBy != 0 || u.RefEarned != 0 || u.Whitelisted || u.WebApproved || u.WebDenied || u.P2PApproved || u.GiftEntry
 	}
 	if fp.Active {
 		return fp, nil
@@ -1796,6 +2020,21 @@ func (s *fakeStore) AccountFootprint(_ context.Context, tgID int64) (storage.Acc
 		if u.TgID == tgID {
 			fp.Active = true
 		}
+	}
+	for _, inv := range s.invites {
+		if inv.Gift() && inv.GiftRecipient == tgID {
+			fp.Active = true
+			return fp, nil
+		}
+	}
+	for _, att := range s.giftAttempts {
+		if att.TelegramID == tgID {
+			fp.Active = true
+			return fp, nil
+		}
+	}
+	if s.giftAttemptAccounts[tgID] != "" {
+		fp.Active = true
 	}
 	return fp, nil
 }
@@ -1861,6 +2100,18 @@ func (s *fakeStore) SetWebDenied(_ context.Context, tgID int64, denied bool) err
 	if s.users != nil && s.users[tgID] != nil {
 		s.users[tgID].WebDenied = denied
 	}
+	return nil
+}
+func (s *fakeStore) SetGiftEntry(_ context.Context, tgID int64, on bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.users == nil {
+		s.users = map[int64]*model.User{}
+	}
+	if s.users[tgID] == nil {
+		s.users[tgID] = &model.User{TelegramID: tgID}
+	}
+	s.users[tgID].GiftEntry = on
 	return nil
 }
 func (s *fakeStore) GetWebUserByEmail(_ context.Context, email string) (*model.WebUser, error) {

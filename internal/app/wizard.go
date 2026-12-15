@@ -116,6 +116,7 @@ const (
 	cbBackup    = "bk"
 	cbAutoPay   = "ap"
 	cbAccess    = "acc"
+	cbGiftAdm   = "giftadm"
 	cbTorrent   = "torj"
 	cbPlans     = "pln"
 	cbPlanSquad = "plq"
@@ -128,7 +129,9 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	// «Убрать» отвечает на нажатие сам: удалить старое сообщение Telegram
 	// может не дать, и это нужно показать всплывающей надписью.
 	removing := cq.Data == cbClose+":close"
-	if !removing {
+	giftCallback := strings.HasPrefix(cq.Data, cbGift+":")
+	giftAdmCallback := strings.HasPrefix(cq.Data, cbGiftAdm+":")
+	if !removing && !giftCallback && !giftAdmCallback {
 		a.msg.AnswerCallback(ctx, cq.ID)
 	}
 	chatID := cq.From.ID
@@ -138,8 +141,15 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	}
 	isAdmin := chatID == a.cfg.AdminID
 	a.rememberUser(ctx, chatID, cq.From.Username, cq.From.FirstName)
+	if giftCallback {
+		// Экран подарка открыт и человеку без Доступа, а блокировка должна
+		// показать свой экран проверки допуска, поэтому общий отказ здесь не
+		// вызывается — его решает onGiftCallback.
+		a.onGiftCallback(ctx, chatID, cq)
+		return
+	}
 	if a.denyAccess(ctx, chatID, isAdmin) {
-		if removing {
+		if removing || giftAdmCallback {
 			a.msg.AnswerCallback(ctx, cq.ID)
 		}
 		return
@@ -249,7 +259,11 @@ func (a *App) handleCallback(ctx context.Context, cq *models.CallbackQuery) {
 	case cbAccess:
 		if isAdmin {
 			a.onAccess(ctx, chatID, val)
+		} else if val == "gift" {
+			a.sendGiftDenied(ctx, chatID, "")
 		}
+	case cbGiftAdm:
+		a.onGiftAdmin(ctx, chatID, val, cq.ID)
 	case cbCBCheck:
 		a.onCBCheck(ctx, chatID, val)
 	case cbCB:

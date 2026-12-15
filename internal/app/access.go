@@ -200,6 +200,11 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 	lk := &a.redeemLk[extLockIndex(strconv.FormatInt(chatID, 10))]
 	lk.Lock()
 	defer lk.Unlock()
+	inv, err := a.store.GetInvite(ctx, code)
+	if err == nil && inv != nil && inv.Gift() {
+		// Подарок не расходуется обычным входом и Доступ не выдаёт.
+		return "", false
+	}
 	// Забаненный не должен сжигать активацию чужого приглашения.
 	if a.userBlocked(ctx, chatID) {
 		return "", false
@@ -212,7 +217,6 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 			return "", false
 		}
 	}
-	inv, err := a.store.GetInvite(ctx, code)
 	if a.accessGranted(ctx, chatID) {
 		// Доступ уже есть — обычное приглашение не тратим. Безлимит-приглашение
 		// тратится и повышает до Бессрочной, если её ещё нет.
@@ -221,7 +225,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 		}
 		if ok, uerr := a.store.UseInvite(ctx, code, chatID, false); uerr != nil || !ok {
 			if uerr != nil {
-				a.log.Warn("invite: активация", "code", code, "err", uerr)
+				a.log.Warn("invite: активация", "err", uerr)
 			}
 			return i18n.T(lang, "inv.bad"), true
 		}
@@ -238,7 +242,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 		bad = "uinv.bad"
 	}
 	if err != nil {
-		a.log.Warn("invite: чтение", "code", code, "err", err)
+		a.log.Warn("invite: чтение", "err", err)
 		return i18n.T(lang, bad), false
 	}
 	// Пауза: тумблер выключен, Автор заблокирован или лишён Доступа.
@@ -247,7 +251,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 	}
 	ok, err := a.store.UseInvite(ctx, code, chatID, false)
 	if err != nil {
-		a.log.Warn("invite: активация", "code", code, "err", err)
+		a.log.Warn("invite: активация", "err", err)
 		return i18n.T(lang, bad), false
 	}
 	if !ok {
@@ -269,7 +273,7 @@ func (a *App) redeemInvite(ctx context.Context, chatID int64, code, username, fi
 		a.log.Error("invite: выдача доступа", "tg_id", chatID, "err", err)
 		return i18n.T(lang, "inv.grant_failed"), false
 	}
-	a.log.Info("invite: доступ выдан", "tg_id", chatID, "code", code, "author", author)
+	a.log.Info("invite: доступ выдан", "tg_id", chatID, "author", author)
 	if inv.Perpetual() {
 		return a.grantPerpetualByInvite(ctx, chatID, code), true
 	}
@@ -383,7 +387,7 @@ func (a *App) markOpenInvite(ctx context.Context, chatID int64, code string) {
 		return
 	}
 	if _, err := a.store.UseInvite(ctx, code, chatID, true); err != nil {
-		a.log.Warn("invite: запись пришедшего", "code", code, "err", err)
+		a.log.Warn("invite: запись пришедшего", "err", err)
 	}
 }
 
@@ -453,6 +457,9 @@ func (a *App) showAccess(ctx context.Context, chatID int64) {
 	} else {
 		rows = append(rows, []models.InlineKeyboardButton{btn(i18n.T(lang, "inv.btn_list"), "acc:list")})
 	}
+	rows = append(rows, []models.InlineKeyboardButton{
+		btn(i18n.T(lang, "giftadm.entry"), "acc:gift"),
+	})
 	rows = append(rows, []models.InlineKeyboardButton{
 		btn(i18n.T(lang, "btn.wl_add_id"), "usr:wladd"),
 		btn(i18n.T(lang, "btn.wl_list"), "usr:wllist"),
@@ -564,6 +571,14 @@ func (a *App) showInvite(ctx context.Context, chatID int64, code string) {
 		a.showInvites(ctx, chatID, 0)
 		return
 	}
+	if inv.Gift() {
+		if inv.GiftNumber > 0 {
+			a.showGiftCard(ctx, chatID, inv)
+		} else {
+			a.showGiftAdminStart(ctx, chatID, false, 0)
+		}
+		return
+	}
 	link := a.inviteLink(ctx, inv.Code)
 	if link == "" {
 		link = i18n.T(lang, "inv.no_link", inv.Code)
@@ -627,6 +642,14 @@ func (a *App) showInviteUses(ctx context.Context, chatID int64, code string, pag
 	inv, err := a.store.GetInvite(ctx, code)
 	if err != nil || inv == nil {
 		a.showInvites(ctx, chatID, 0)
+		return
+	}
+	if inv.Gift() {
+		if inv.GiftNumber > 0 {
+			a.showGiftCard(ctx, chatID, inv)
+		} else {
+			a.showGiftAdminStart(ctx, chatID, false, 0)
+		}
 		return
 	}
 	if page < 0 {
@@ -734,8 +757,13 @@ func (a *App) onAccess(ctx context.Context, chatID int64, val string) {
 		a.showOwnerUserInvites(ctx, chatID, p)
 	case "revoke":
 		if a.store != nil && arg != "" {
-			// Отзыв Приглашения пользователя возвращает в их список.
+			// Отзыв Приглашения пользователя возвращает в их список; подарки
+			// отзываются только через раздел подарков.
 			inv, _ := a.store.GetInvite(ctx, arg)
+			if inv != nil && inv.Gift() {
+				a.showGiftAdminStart(ctx, chatID, false, 0)
+				return
+			}
 			_ = a.store.RevokeInvite(ctx, arg)
 			if inv != nil && inv.FromUser() {
 				a.showOwnerUserInvites(ctx, chatID, 0)
@@ -745,9 +773,15 @@ func (a *App) onAccess(ctx context.Context, chatID int64, val string) {
 		a.showInvites(ctx, chatID, 0)
 	case "del":
 		if a.store != nil && arg != "" {
+			if inv, _ := a.store.GetInvite(ctx, arg); inv != nil && inv.Gift() {
+				a.showGiftAdminStart(ctx, chatID, false, 0)
+				return
+			}
 			_ = a.store.DeleteInvite(ctx, arg)
 		}
 		a.showInvites(ctx, chatID, 0)
+	case "gift":
+		a.showGiftAdminStart(ctx, chatID, false, 0)
 	}
 }
 

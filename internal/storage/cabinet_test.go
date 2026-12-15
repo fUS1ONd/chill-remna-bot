@@ -270,6 +270,61 @@ func TestAccountFootprint(t *testing.T) {
 		if fp, _ := st.AccountFootprint(ctx, 52); !fp.Active {
 			t.Fatal("платёж без строки пользователя — это тоже аккаунт")
 		}
+
+		// Следы подарков: активированный подарок (даже после удаления строки
+		// пользователя), попытка активации и держатель в gift_attempt_accounts.
+		exp := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+		now := time.Now().UTC().Truncate(time.Second)
+		if err := st.CreateInvite(ctx, &model.Invite{
+			Code:            "fp-gift-activated",
+			MaxUses:         1,
+			ExpiresAt:       exp,
+			Grant:           model.InviteGrantGift,
+			GiftBatch:       "fp",
+			GiftNumber:      901,
+			GiftState:       model.GiftStateActivated,
+			GiftRecipient:   53,
+			GiftActivatedAt: now.Format(time.RFC3339),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.UpsertUser(ctx, 53); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteUser(ctx, 53); err != nil {
+			t.Fatal(err)
+		}
+		if fp, err := st.AccountFootprint(ctx, 53); err != nil || !fp.Active {
+			t.Fatalf("активированный подарок после DeleteUser обязан помечать аккаунт занятым: %+v err=%v", fp, err)
+		}
+
+		if err := st.CreateInvite(ctx, &model.Invite{
+			Code:       "fp-gift-attempt",
+			MaxUses:    1,
+			ExpiresAt:  exp,
+			Grant:      model.InviteGrantGift,
+			GiftBatch:  "fp",
+			GiftNumber: 902,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := st.ReserveGiftAttempt(ctx, "fp-gift-attempt", 54, now, now.Add(30*24*time.Hour).Format(time.RFC3339)); err != nil || res.Status != GiftReserveOK {
+			t.Fatalf("ReserveGiftAttempt: %+v err=%v", res, err)
+		}
+		if fp, err := st.AccountFootprint(ctx, 54); err != nil || !fp.Active {
+			t.Fatalf("активная попытка подарка обязана помечать аккаунт занятым: %+v err=%v", fp, err)
+		}
+
+		// Отдельно проверяем случай, когда осталась только запись в gift_attempt_accounts.
+		b := baseOf(t, st)
+		if _, err := b.db.ExecContext(ctx,
+			"INSERT INTO gift_attempt_accounts (account_id, code) VALUES ("+b.ph(1)+", "+b.ph(2)+")",
+			int64(55), "fp-holder-only"); err != nil {
+			t.Fatal(err)
+		}
+		if fp, err := st.AccountFootprint(ctx, 55); err != nil || !fp.Active {
+			t.Fatalf("держатель в gift_attempt_accounts обязан помечать аккаунт занятым: %+v err=%v", fp, err)
+		}
 	})
 }
 

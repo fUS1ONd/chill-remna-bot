@@ -1184,6 +1184,10 @@ func (a *App) showMySubs(ctx context.Context, chatID int64) {
 		a.sendKBSection(ctx, chatID, assets.SectionMySubscription, i18n.T(lang, "subs.blocked"), rows)
 		return
 	}
+	if gift := a.giftUpgradeInfo(ctx, chatID); gift.Active || gift.Expired {
+		a.showGiftSubScreen(ctx, chatID, lang, snap, gift, panel)
+		return
+	}
 	// Истёкшая подписка и исчерпанный трафик раньше попадали в общую ветку
 	// «активна»: человек видел «активна до <дата в прошлом>» и нерабочую
 	// ссылку, а единственной кнопкой был сброс устройств — её и нажимали,

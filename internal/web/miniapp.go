@@ -74,6 +74,20 @@ type MiniProvider interface {
 	// cabinet — вход через кабинет (там новичков может одобрять админ).
 	// username и firstName — из подписи Telegram.
 	MiniStart(ctx context.Context, tgID int64, param, username, firstName string, cabinet bool) string
+	// GiftPreview — безопасный предпросмотр подарка по коду inv_ без входа и
+	// без расхода приглашения. Invite=true — код принадлежит обычному
+	// приглашению (не подарку), и страница продолжает обычный вход.
+	GiftPreview(ctx context.Context, code string) GiftPreviewDTO
+	// GiftPreviewFor — предпросмотр для авторизованного зрителя: победитель
+	// получает already_owned и дату подписки, остальные — обычное состояние.
+	GiftPreviewFor(ctx context.Context, tgID int64, code string) GiftPreviewDTO
+	// GiftEntryAllowed — аккаунт пришёл по ссылке подарка и до активации ему
+	// открыт только ограниченный путь: статус, повтор письма, подтверждение и
+	// активация подарка. Полный кабинет это не открывает.
+	GiftEntryAllowed(ctx context.Context, tgID int64) bool
+	// CabinetGiftActivate — активация подарка из веб-кабинета поверх общей
+	// операции выдачи: проверяет подтверждённую почту, срок, право и историю.
+	CabinetGiftActivate(ctx context.Context, tgID int64, code string) GiftActivateDTO
 	// WebUI — выбранный дизайн и брендирование страниц.
 	WebUI() WebUIDTO
 	// BrandLogo — логотип, загруженный в бота (dark — для тёмной темы).
@@ -131,7 +145,7 @@ type MiniProvider interface {
 	// CabinetEmailRegister заводит аккаунт по почте; start — параметр ссылки,
 	// по которой открыли кабинет (ref_ привязывает к пригласившему).
 	CabinetEmailRegister(ctx context.Context, email, password, start string) (int64, error)
-	CabinetEmailLogin(ctx context.Context, email, password string) (int64, error)
+	CabinetEmailLogin(ctx context.Context, email, password, start string) (int64, error)
 	CabinetGate(ctx context.Context, tgID int64, isEmail bool) error
 	// CabinetApproval — модерация кабинета без проверки режима доступа бота
 	// (её страж запросов уже сделал через MiniAccessDenied).
@@ -209,6 +223,14 @@ type MiniInvitesDTO struct {
 	OK      bool   `json:"ok,omitempty"`
 	Message string `json:"message,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Locked — создание новых приглашений закрыто акцией подарка до первой
+	// успешной покупки подписки. Старые приглашения при этом остаются в
+	// списке и отзываются; LockMessage объясняет условие разблокировки.
+	Locked      bool   `json:"locked,omitempty"`
+	LockMessage string `json:"lock_message,omitempty"`
+	// NotCreated — ответ на попытку создания при закрытом создании (старая
+	// кнопка или прямой запрос): экран показывает отказ по образцу.
+	NotCreated bool `json:"not_created,omitempty"`
 	// Bonus — условия рефералки и счётчики; нет, когда рефералка выключена
 	// или человек бессрочный.
 	Bonus *MiniInviteBonusDTO `json:"bonus,omitempty"`
@@ -310,6 +332,47 @@ type MiniActionDTO struct {
 	// ожидания спрашивает, была ли оплата после этого момента.
 	IssuedAt int64 `json:"issued_at,omitempty"`
 	Done     bool  `json:"done,omitempty"`
+	// Upgrade — итог перехода с активного подарка: итоговый срок, момент
+	// включения БС и параметры нового тарифа для экранов подтверждения,
+	// нехватки средств, ожидания и успеха.
+	Upgrade *MiniUpgradeDTO `json:"upgrade,omitempty"`
+}
+
+// MiniUpgradeDTO — наблюдаемые данные перехода с подарка на платный тариф.
+type MiniUpgradeDTO struct {
+	OK               bool   `json:"ok"`
+	PlanCode         string `json:"plan_code,omitempty"`
+	PlanName         string `json:"plan_name,omitempty"`
+	Months           int    `json:"months,omitempty"`
+	FinalExpireAt    string `json:"final_expire_at,omitempty"`
+	FinalDate        string `json:"final_date,omitempty"`
+	GiftDays         int    `json:"gift_days,omitempty"`
+	GiftUntilAt      string `json:"gift_until_at,omitempty"`
+	GiftUntilDate    string `json:"gift_until_date,omitempty"`
+	GiftUntilShort   string `json:"gift_until_short,omitempty"`
+	TrafficGB        int    `json:"traffic_gb,omitempty"`
+	Devices          int    `json:"devices,omitempty"`
+	CostKopecks      int64  `json:"cost_kopecks,omitempty"`
+	BalanceKopecks   int64  `json:"balance_kopecks"`
+	Insufficient     bool   `json:"insufficient,omitempty"`
+	ShortfallKopecks int64  `json:"shortfall_kopecks,omitempty"`
+	Failed           bool   `json:"failed,omitempty"`
+	// GiftExpired — подарок уже закончился, оплаченный срок начался с покупки.
+	GiftExpired bool `json:"gift_expired,omitempty"`
+}
+
+// MiniGiftDTO — подарок получателя: активный или уже закончившийся, но ещё без
+// первой покупки. На витрине и в подтверждении задаёт условия, а в карточке
+// подписки — её состояние.
+type MiniGiftDTO struct {
+	Active        bool   `json:"active"`
+	Expired       bool   `json:"expired,omitempty"`
+	RemainingDays int    `json:"remaining_days"`
+	ExpireAt      string `json:"expire_at"`
+	ExpireDate    string `json:"expire_date"`
+	// UntilDate — та же дата с «г.» для карточки подписки («14 января 2027 г.»).
+	UntilDate string `json:"until_date,omitempty"`
+	Terms     string `json:"terms"`
 }
 
 // MiniAutoPayDTO describes automatic renewal for the current user: whether the
@@ -442,6 +505,9 @@ type MiniSubDTO struct {
 	// PlanTitle — тариф текущей подписки (на триале — «Пробный период»);
 	// пусто — тариф неизвестен, фронт строку не показывает.
 	PlanTitle string `json:"plan_title,omitempty"`
+	// GiftUntil — срок подарочной подписки по Москве, как в образце:
+	// «14 января 2027, 18:00 МСК».
+	GiftUntil string `json:"gift_until,omitempty"`
 	// TrafficUsed/TrafficLimit — трафик текущего периода в байтах (лимит 0 —
 	// безлимит); TrafficOK — сервер их прислал.
 	TrafficOK    bool  `json:"traffic_ok"`
@@ -464,6 +530,8 @@ type MiniSubDTO struct {
 	// AddSubName — название опции по тарифу пользователя (пусто — фронт
 	// показывает стандартное «Доп-сервер»).
 	AddSubName string `json:"addsub_name,omitempty"`
+	// Gift — карточка подарка получателя (активен или закончился).
+	Gift *MiniGiftDTO `json:"gift,omitempty"`
 }
 
 // MiniDeviceDTO — одно подключённое устройство. Сервер уже собрал обе строки
@@ -544,6 +612,13 @@ type MiniDurationDTO struct {
 	// конец срока сверх обычного продления (обычно отрицательное при
 	// апгрейде). 0 — зачёта нет (нет активной подписки или тариф тот же).
 	SwitchDays int `json:"switch_days,omitempty"`
+	// Поля перехода с активного подарка: итоговый срок и условия сохранения.
+	GiftFinalExpireAt string `json:"gift_final_expire_at,omitempty"`
+	GiftFinalDate     string `json:"gift_final_date,omitempty"`
+	GiftTerms         string `json:"gift_terms,omitempty"`
+	// BalanceOK — тариф доступен для оплаты с баланса (валюта тарифа
+	// совпадает с валютой сетки); фронт прячет кнопку иначе.
+	BalanceOK bool `json:"balance_ok"`
 }
 
 type MiniTrafficDTO struct {
@@ -577,6 +652,8 @@ type MiniPlansDTO struct {
 	Traffic []MiniPlanDTO `json:"traffic,omitempty"`
 	// Notice — почему витрина пуста (активный триал), текст для экрана.
 	Notice string `json:"notice,omitempty"`
+	// Gift — активный подарок: витрина и подтверждение показывают его условия.
+	Gift *MiniGiftDTO `json:"gift,omitempty"`
 }
 
 // MiniConnectButtonDTO is one install button (store link) for an app.
@@ -710,6 +787,17 @@ func legalFreePaths(path string) bool {
 	return false
 }
 
+// giftEntryPaths — ручки, необходимые аккаунту, пришедшему по подарку, до
+// активации: состояние аккаунта, повтор письма и активация подарка. Остальные
+// разделы кабинета этим исключением не открываются.
+func giftEntryPaths(path string) bool {
+	switch path {
+	case "/api/cabinet/account", "/api/cabinet/email/verify/send", "/api/cabinet/gift/activate":
+		return true
+	}
+	return false
+}
+
 // moneyPath — ручки, за которыми стоят деньги или выдача дней. Ровно этот
 // список закрыт до подтверждения почты; чтение подписки, ссылок и документов
 // остаётся доступным, иначе человек не увидел бы даже того, за что уже платил.
@@ -750,14 +838,15 @@ func (s *Server) miniGuard(w http.ResponseWriter, r *http.Request) (id int64, we
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "доступ заблокирован"})
 		return 0, false, false
 	}
-	if s.mini.MiniAccessDenied(r.Context(), id) {
+	giftPath := web && giftEntryPaths(r.URL.Path) && s.mini.GiftEntryAllowed(r.Context(), id)
+	if !giftPath && s.mini.MiniAccessDenied(r.Context(), id) {
 		s.writeAccessDenied(r.Context(), w, id)
 		return 0, false, false
 	}
 	// Модерация кабинета проверяется на КАЖДОМ запросе, а не только на входе:
 	// пропуск живёт семь суток, и без этого отзыв доступа не действовал бы всю
 	// неделю.
-	if web {
+	if web && !giftPath {
 		if err := s.mini.CabinetApproval(r.Context(), id, id < 0); err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return 0, false, false
@@ -771,7 +860,7 @@ func (s *Server) miniGuard(w http.ResponseWriter, r *http.Request) (id int64, we
 	// требует. Раньше гейт стоял и на чтении, и при «согласии перед покупкой»
 	// мини-апп не открывался вовсе — стартовая загрузка витрины получала отказ
 	// раньше, чем человек видел экран с документами.
-	if r.Method != http.MethodGet && !legalFreePaths(r.URL.Path) && s.mini.MiniLegalRequired(r.Context(), id) {
+	if r.Method != http.MethodGet && !legalFreePaths(r.URL.Path) && !giftPath && s.mini.MiniLegalRequired(r.Context(), id) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "сначала примите документы сервиса"})
 		return 0, false, false
 	}

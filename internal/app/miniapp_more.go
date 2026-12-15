@@ -45,6 +45,10 @@ func (a *App) MiniStart(ctx context.Context, tgID int64, param, username, firstN
 	param = strings.TrimSpace(param)
 	notice := ""
 	if code, ok := inviteParam(param); ok {
+		if a.isGiftInvite(ctx, code) {
+			// Подарок не активируется старым входом и не меняет аккаунт.
+			return ""
+		}
 		if msg, _ := a.redeemInvite(ctx, tgID, code, username, firstName); msg != "" {
 			notice = stripHTMLTags(msg)
 		}
@@ -208,16 +212,18 @@ func (a *App) MiniPlanLink(ctx context.Context, tgID int64, code string) web.Min
 		a.planLinkFail(tgID)
 		return unknown
 	}
-	pd, ok := a.miniPlanDTO(ctx, tgID, p, a.miniPlanCtx(ctx, tgID))
+	pc := a.miniPlanCtx(ctx, tgID)
+	pd, ok := a.miniPlanDTO(ctx, tgID, p, pc)
 	if !ok {
 		a.planLinkFail(tgID)
 		return unknown
 	}
 	a.linkPlanOpen(tgID, p.Code)
+	gift := miniGiftDTO(pc.lang, pc.gift)
 	if p.IsTraffic() {
-		return web.MiniPlansDTO{Traffic: []web.MiniPlanDTO{pd}}
+		return web.MiniPlansDTO{Traffic: []web.MiniPlanDTO{pd}, Gift: gift}
 	}
-	return web.MiniPlansDTO{Plans: []web.MiniPlanDTO{pd}}
+	return web.MiniPlansDTO{Plans: []web.MiniPlanDTO{pd}, Gift: gift}
 }
 
 // MiniWallet — кошелёк: баланс и доступно ли пополнение в этом месте.

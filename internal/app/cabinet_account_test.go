@@ -170,10 +170,10 @@ func TestChangePasswordRevokesOtherSessions(t *testing.T) {
 	if after := a.SessionEpoch(ctx, id); after == before {
 		t.Fatal("после смены пароля поколение пропусков обязано вырасти")
 	}
-	if _, err := a.CabinetEmailLogin(ctx, "pw@example.com", "password2"); err != nil {
+	if _, err := a.CabinetEmailLogin(ctx, "pw@example.com", "password2", ""); err != nil {
 		t.Fatalf("вход новым паролем: %v", err)
 	}
-	if _, err := a.CabinetEmailLogin(ctx, "pw@example.com", "password1"); err == nil {
+	if _, err := a.CabinetEmailLogin(ctx, "pw@example.com", "password1", ""); err == nil {
 		t.Fatal("старый пароль обязан перестать работать")
 	}
 	_ = fs
@@ -211,7 +211,7 @@ func TestResetPasswordVerifiesEmail(t *testing.T) {
 	if wu == nil || wu.VerifiedAt == "" {
 		t.Fatal("успешный сброс обязан подтверждать адрес")
 	}
-	if _, err := a.CabinetEmailLogin(ctx, "lost@example.com", "password3"); err != nil {
+	if _, err := a.CabinetEmailLogin(ctx, "lost@example.com", "password3", ""); err != nil {
 		t.Fatalf("вход после сброса: %v", err)
 	}
 }
