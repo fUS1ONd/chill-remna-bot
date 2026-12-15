@@ -346,7 +346,7 @@ func TestGiftAttemptRevokeCoordination(t *testing.T) {
 	})
 }
 
-// Миграция -010 добавляет таблицы попыток, сохраняя старые подарки и
+// Миграции -010/-011 добавляют таблицы попыток, сохраняя старые подарки и
 // пользователей в SQLite и PostgreSQL.
 func TestGiftAttemptMigration(t *testing.T) {
 	check := func(t *testing.T, st Storage) {
@@ -375,6 +375,7 @@ func TestGiftAttemptMigration(t *testing.T) {
 			"DROP TABLE IF EXISTS gift_attempt_accounts",
 			"DROP TABLE IF EXISTS gift_attempts",
 			"DELETE FROM schema_migrations WHERE version = -10",
+			"DELETE FROM schema_migrations WHERE version = -11",
 		} {
 			if _, err := b.db.ExecContext(ctx, q); err != nil {
 				t.Fatal(err)

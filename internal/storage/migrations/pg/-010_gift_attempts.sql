@@ -11,7 +11,3 @@ CREATE TABLE IF NOT EXISTS gift_attempts (
     started_at     TEXT NOT NULL DEFAULT '',
     updated_at     TEXT NOT NULL DEFAULT ''
 );
-CREATE TABLE IF NOT EXISTS gift_attempt_accounts (
-    account_id BIGINT PRIMARY KEY,
-    code       TEXT NOT NULL DEFAULT ''
-);
