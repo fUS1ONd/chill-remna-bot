@@ -651,6 +651,9 @@ func (s *fakeStore) GetInvite(_ context.Context, code string) (*model.Invite, er
 }
 
 func (s *fakeStore) GetGiftByNumber(_ context.Context, number int) (*model.Invite, error) {
+	if number <= 0 {
+		return nil, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, inv := range s.invites {
@@ -672,6 +675,11 @@ func (s *fakeStore) RevokeGift(_ context.Context, code string) (bool, error) {
 	if inv == nil || !inv.Gift() || inv.Revoked || inv.Used > 0 ||
 		inv.GiftState == model.GiftStateActivated || inv.GiftActivatedAt != "" || inv.GiftRecipient != 0 {
 		return false, nil
+	}
+	if inv.ExpiresAt != "" {
+		if exp, err := time.Parse(time.RFC3339, inv.ExpiresAt); err == nil && !exp.After(time.Now().UTC()) {
+			return false, nil
+		}
 	}
 	inv.Revoked = true
 	inv.GiftState = model.GiftStateRevoked

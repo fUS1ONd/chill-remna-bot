@@ -132,6 +132,18 @@ func TestGiftLookupAndRevoke(t *testing.T) {
 			t.Fatalf("активированный после попытки отзыва: %+v err=%v", stillActivated, err)
 		}
 
+		// Просроченный подарок отозвать нельзя: статус остаётся expired.
+		changed, err = st.RevokeGift(ctx, "lookup-expired")
+		if err != nil || changed {
+			t.Fatalf("отзыв просроченного: changed=%v err=%v", changed, err)
+		}
+		stillExpired, err := st.GetInvite(ctx, "lookup-expired")
+		if err != nil || stillExpired == nil || stillExpired.Revoked ||
+			stillExpired.GiftState != model.GiftStateAvailable ||
+			stillExpired.GiftStatus(now) != model.GiftStatusExpired {
+			t.Fatalf("просроченный после попытки отзыва: %+v err=%v", stillExpired, err)
+		}
+
 		// Обычное приглашение не отзывается подарочной операцией.
 		changed, err = st.RevokeGift(ctx, "lookup-plain")
 		if err != nil || changed {

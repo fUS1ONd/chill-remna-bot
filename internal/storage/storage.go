@@ -3090,6 +3090,9 @@ func (b *base) ListGiftBatch(ctx context.Context, batchID string) ([]model.Invit
 // GetGiftByNumber — подарок по номеру из TXT. Номер не даёт права на
 // активацию и не заменяет код.
 func (b *base) GetGiftByNumber(ctx context.Context, number int) (*model.Invite, error) {
+	if number <= 0 {
+		return nil, nil
+	}
 	inv, err := scanInvite(b.db.QueryRowContext(ctx,
 		"SELECT "+inviteCols+inviteFrom+" WHERE i.grant_kind = 'gift' AND g.gift_number = "+b.ph(1), number))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3114,8 +3117,9 @@ func (b *base) RevokeGift(ctx context.Context, code string) (bool, error) {
 		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1)+
 			" AND grant_kind = 'gift' AND revoked = 0 AND used = 0"+
 			" AND NOT EXISTS (SELECT 1 FROM gift_invites g WHERE g.code = "+b.ph(2)+
-			" AND (g.gift_state = 'activated' OR g.gift_activated_at <> '' OR g.gift_recipient <> 0))",
-		code, code)
+			" AND (g.gift_state = 'activated' OR g.gift_activated_at <> '' OR g.gift_recipient <> 0))"+
+			" AND (expires_at = '' OR expires_at > "+b.ph(3)+")",
+		code, code, nowStr())
 	if err != nil {
 		return false, err
 	}
