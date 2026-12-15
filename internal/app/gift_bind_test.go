@@ -486,4 +486,33 @@ func TestGiftBind_RefusalKeepsSubscription(t *testing.T) {
 			t.Fatalf("код подарка попал в лог:\n%s", logs.String())
 		}
 	})
+
+	t.Run("активная попытка подарка блокирует привязку Telegram", func(t *testing.T) {
+		ctx := context.Background()
+		a, _, st, panel, mail, _ := giftWebActivateSetup(t)
+		const code = "bindgiftactive"
+		const email = "bind-active@example.com"
+		giftWebActivateCreate(t, st, code)
+		base := startGiftWebServer(t, a, a.log)
+		token := giftWebActivateRegister(t, base, email, code)
+		giftWebActivateVerify(t, a, mail, base, email)
+
+		// Потеря ответа оставляет попытку в состоянии uncertain.
+		panel.setWriteMode("drop")
+		resp := giftWebActivateHTTP(t, base, token, code)
+		if resp["outcome"] != GiftOutcomeChecking {
+			t.Fatalf("ожидали checking, получили: %v", resp)
+		}
+		id := mustWebID(t, st, email)
+		const target = int64(1000001401)
+		if _, err := a.CabinetBindTelegram(ctx, id, target); !errors.Is(err, errBindGiftActive) {
+			t.Fatalf("ожидали отказ %v при активной попытке подарка, получили: %v", errBindGiftActive, err)
+		}
+		if old, _ := st.GetUser(ctx, id); old == nil {
+			t.Fatal("веб-аккаунт не должен был переехать")
+		}
+		if moved, _ := st.GetUser(ctx, target); moved != nil {
+			t.Fatalf("целевой Telegram не должен был получить аккаунт: %+v", moved)
+		}
+	})
 }

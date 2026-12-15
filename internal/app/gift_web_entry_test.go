@@ -396,7 +396,7 @@ func TestGiftWebEntry_GiftChangesDuringLoginShowActualState(t *testing.T) {
 	}{
 		{
 			code: "zestgiftrevoked", email: "revoked@example.com",
-			change: func(code string) { _ = fs.RevokeInvite(ctx, code) },
+			change: func(code string) { _, _ = fs.RevokeGift(ctx, code) },
 			want:   model.GiftStatusRevoked,
 		},
 		{
@@ -589,7 +589,7 @@ func TestGiftWebEntry_InactiveGiftRegisterOverHTTP(t *testing.T) {
 		},
 		{
 			code: "zestgiftrevokedhttp", email: "revoked-http@example.com",
-			mutate: func(code string) { _ = fs.RevokeInvite(ctx, code) },
+			mutate: func(code string) { _, _ = fs.RevokeGift(ctx, code) },
 		},
 		{
 			code: "zestgiftclaimedhttp", email: "claimed-http@example.com",

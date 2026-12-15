@@ -608,10 +608,12 @@ func TestGiftWebActivate_RefusalsFailureAndChecking(t *testing.T) {
 			t.Fatalf("предпросмотр во время сверки: %v", preview)
 		}
 
-		// Кнопка «Проверить статус» и чужой запрос не пишут в панель второй раз.
-		check := giftWebActivateHTTP(t, base, tokenA, code)
-		if check["state"] != model.GiftStatusChecking {
-			t.Fatalf("проверка статуса победителя: %v", check)
+		// Пока панель недоступна, кнопка «Проверить статус» и чужой запрос
+		// оставляют статус checking и не пишут в панель второй раз.
+		panel.setDown(true)
+		checkDown := giftWebActivateHTTP(t, base, tokenA, code)
+		if checkDown["state"] != model.GiftStatusChecking {
+			t.Fatalf("проверка статуса при недоступной панели: %v", checkDown)
 		}
 		other := giftWebActivateHTTP(t, base, tokenB, code)
 		if other["state"] != model.GiftStatusChecking || other["until"] != nil {
@@ -626,6 +628,23 @@ func TestGiftWebActivate_RefusalsFailureAndChecking(t *testing.T) {
 		}
 		if u, _ := st.GetUser(ctx, wuB.TgID); u != nil && (u.Whitelisted || u.SubExpireAt != "") {
 			t.Fatalf("чужой во время сверки получил Доступ: %+v", u)
+		}
+
+		// Когда панель снова отвечает, кнопка «Проверить статус» в вебе
+		// (CabinetGiftActivate) без ручного recoverGiftAttempts сама сверяется
+		// с панелью и возвращает already_owned с исходным сроком, а чужому
+		// показывает activated без срока.
+		panel.setDown(false)
+		checkUp := giftWebActivateHTTP(t, base, tokenA, code)
+		if checkUp["state"] != model.GiftStatusActivated || checkUp["outcome"] != GiftOutcomeAlreadyOwn || checkUp["until"] != gwaUntil {
+			t.Fatalf("проверка статуса после возврата панели: %v", checkUp)
+		}
+		otherAfter := giftWebActivateHTTP(t, base, tokenB, code)
+		if otherAfter["state"] != model.GiftStatusActivated || otherAfter["until"] != nil {
+			t.Fatalf("чужой запрос после сверки: %v", otherAfter)
+		}
+		if attempts, writes, users, _ := panel.snapshot(); attempts != 1 || writes != 1 || users != 1 {
+			t.Fatalf("сверка создала повторную выдачу: попыток %d, записей %d, пользователей %d", attempts, writes, users)
 		}
 		if strings.Contains(logs.String(), code) {
 			t.Fatalf("код подарка попал в лог:\n%s", logs.String())

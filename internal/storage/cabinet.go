@@ -173,6 +173,9 @@ func (b *base) AccountFootprint(ctx context.Context, tgID int64) (AccountFootpri
 		"SELECT COUNT(*) FROM promo_redemptions WHERE telegram_id = ",
 		"SELECT COUNT(*) FROM autopay WHERE telegram_id = ",
 		"SELECT COUNT(*) FROM web_users WHERE tg_id = ",
+		"SELECT COUNT(*) FROM gift_invites WHERE gift_recipient = ",
+		"SELECT COUNT(*) FROM gift_attempts WHERE tg_id = ",
+		"SELECT COUNT(*) FROM gift_attempt_accounts WHERE account_id = ",
 	} {
 		var n int
 		if err := b.db.QueryRowContext(ctx, q+b.ph(1), tgID).Scan(&n); err != nil {

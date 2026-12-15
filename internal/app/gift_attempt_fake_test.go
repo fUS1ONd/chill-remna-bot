@@ -128,6 +128,9 @@ func (s *fakeStore) PendingGiftAttempts(_ context.Context, limit int) ([]model.G
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt != out[j].UpdatedAt {
+			return out[i].UpdatedAt < out[j].UpdatedAt
+		}
 		if out[i].StartedAt != out[j].StartedAt {
 			return out[i].StartedAt < out[j].StartedAt
 		}
@@ -137,6 +140,32 @@ func (s *fakeStore) PendingGiftAttempts(_ context.Context, limit int) ([]model.G
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (s *fakeStore) TouchGiftAttempt(_ context.Context, code string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if att := s.giftAttempts[code]; att != nil && (att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
+		att.UpdatedAt = now.UTC().Format(time.RFC3339)
+	}
+	return nil
+}
+
+func (s *fakeStore) HasActiveGiftAttempt(_ context.Context, tgID int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tgID == 0 {
+		return false, nil
+	}
+	if s.giftAttemptAccounts[tgID] != "" {
+		return true, nil
+	}
+	for _, att := range s.giftAttempts {
+		if att.TelegramID == tgID && (att.State == model.GiftAttemptReserved || att.State == model.GiftAttemptUncertain) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *fakeStore) MarkGiftAttemptUncertain(_ context.Context, code string, tgID int64, at string) error {

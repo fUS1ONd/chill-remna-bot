@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"remnabot/internal/model"
+	"remnabot/internal/storage"
 )
 
 // Сценарная проверка тикета 03 по одобренному образцу
@@ -672,4 +673,100 @@ func setGiftInvite(fs *fakeStore, code string, mutate func(*model.Invite)) {
 		panic("нет приглашения " + code)
 	}
 	mutate(inv)
+}
+
+// Подарок в состоянии uncertain (идёт сверка) в админской карточке не должен
+// отображаться как Доступен и не должен позволять копировать ссылки или отзывать.
+func TestGiftLookup_UncertainShowsCheckingAndBlocksRevoke(t *testing.T) {
+	a, fm, fs, _ := giftOpenTestApp(t)
+	ctx := context.Background()
+	const admin int64 = 100
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	a.now = func() time.Time { return now }
+	deadline := now.Add(30 * 24 * time.Hour)
+
+	createGift(t, fs, "stateuncertain", deadline, func(inv *model.Invite) {
+		inv.GiftBatch, inv.GiftNumber, inv.GiftState = "chk", 42, model.GiftStateAvailable
+	})
+	if res, err := fs.ReserveGiftAttempt(ctx, "stateuncertain", 1000007777, now, now.Add(30*24*time.Hour).Format(time.RFC3339)); err != nil || res.Status != storage.GiftReserveOK {
+		t.Fatalf("ReserveGiftAttempt: %+v err=%v", res, err)
+	}
+	if err := fs.MarkGiftAttemptUncertain(ctx, "stateuncertain", 1000007777, now.Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Карточка показывает статус проверки, а не Доступен; кнопок копирования и отзыва нет.
+	a.handleCallback(ctx, cb(admin, "giftadm:card:42"))
+	card := fm.last()
+	if !strings.Contains(card, "Проверяется активация") {
+		t.Fatalf("карточка uncertain должна показывать статус проверки:\n%s", card)
+	}
+	if strings.Contains(card, "Доступен") {
+		t.Fatalf("карточка uncertain не должна показывать Доступен:\n%s", card)
+	}
+	if giftBatchFindCallback(fm, "Отозвать подарок") != "" || giftBatchFindCallback(fm, "Показать обе ссылки") != "" {
+		t.Fatalf("у карточки uncertain не должно быть кнопок отзыва/копирования")
+	}
+
+	// Попытка скопировать ссылки возвращает на карточку проверки без ссылок.
+	a.handleCallback(ctx, cb(admin, "giftadm:copy:42"))
+	if strings.Contains(fm.last(), "stateuncertain") || !strings.Contains(fm.last(), "Проверяется активация") {
+		t.Fatalf("copy для uncertain не должен отдавать ссылки:\n%s", fm.last())
+	}
+
+	// Попытка отзыва (и подтверждения отзыва) объясняет, что идёт проверка активации, и не отзывает подарок.
+	a.handleCallback(ctx, cb(admin, "giftadm:revoke:42"))
+	if !strings.Contains(fm.last(), "Идёт проверка активации") {
+		t.Fatalf("revoke для uncertain должен объяснять проверку активации:\n%s", fm.last())
+	}
+	a.handleCallback(ctx, cb(admin, "giftadm:revoke_yes:42"))
+	if !strings.Contains(fm.last(), "Идёт проверка активации") {
+		t.Fatalf("revoke_yes для uncertain должен объяснять проверку активации:\n%s", fm.last())
+	}
+	if inv, _ := fs.GetInvite(ctx, "stateuncertain"); inv == nil || inv.Revoked {
+		t.Fatalf("подарок в uncertain был отозван: %+v", inv)
+	}
+}
+
+// Обычный раздел acc:list / acc:show / acc:revoke / acc:del изолирован от подарков.
+func TestGiftIsolationFromAccessInvites(t *testing.T) {
+	a, fm, fs, _ := giftOpenTestApp(t)
+	ctx := context.Background()
+	const admin int64 = 100
+	deadline := time.Now().UTC().Add(30 * 24 * time.Hour)
+
+	createGift(t, fs, "isolatedgift", deadline, func(inv *model.Invite) {
+		inv.GiftBatch, inv.GiftNumber, inv.GiftState = "iso", 55, model.GiftStateAvailable
+	})
+	if err := fs.CreateInvite(ctx, &model.Invite{Code: "plaininv", MaxUses: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// В обычном списке acc:list подарок не появляется.
+	a.handleCallback(ctx, cb(admin, "acc:list"))
+	if strings.Contains(fm.last(), "isolatedgift") {
+		t.Fatalf("подарок попал в acc:list:\n%s", fm.last())
+	}
+	if giftBatchFindCallback(fm, "isolatedgift") != "" {
+		t.Fatal("кнопка подарка попала в acc:list")
+	}
+
+	// acc:show для подарка не показывает обычные кнопки acc:revoke / acc:del.
+	a.handleCallback(ctx, cb(admin, "acc:show:isolatedgift"))
+	if giftBatchFindCallback(fm, "acc:revoke") != "" || giftBatchFindCallback(fm, "acc:del") != "" {
+		t.Fatal("acc:show показал обычные кнопки отзыва/удаления для подарка")
+	}
+
+	// acc:revoke и acc:del не трогают подарок и ведут в раздел подарков.
+	a.handleCallback(ctx, cb(admin, "acc:revoke:isolatedgift"))
+	if !strings.Contains(fm.last(), "Подарочные приглашения") {
+		t.Fatalf("acc:revoke по подарку должен вести в раздел подарков:\n%s", fm.last())
+	}
+	a.handleCallback(ctx, cb(admin, "acc:del:isolatedgift"))
+	if !strings.Contains(fm.last(), "Подарочные приглашения") {
+		t.Fatalf("acc:del по подарку должен вести в раздел подарков:\n%s", fm.last())
+	}
+	if inv, _ := fs.GetInvite(ctx, "isolatedgift"); inv == nil || inv.Revoked || inv.GiftState != model.GiftStateAvailable {
+		t.Fatalf("подарок пострадал от acc:revoke / acc:del: %+v", inv)
+	}
 }

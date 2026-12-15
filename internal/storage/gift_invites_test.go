@@ -58,9 +58,27 @@ func TestGiftInvitesStore(t *testing.T) {
 			t.Fatalf("список приглашений: %+v err=%v", list, err)
 		}
 
-		// Отзыв и активация отражаются состоянием; просрочка — по сроку.
+		// Обычные списки и операции отзыва/удаления приглашений не видят и не
+		// трогают подарки: для отзыва подарка используется только RevokeGift.
+		if byOwner, err := st.ListInvitesBy(ctx, 0); err != nil || len(byOwner) != 0 {
+			t.Fatalf("ListInvitesBy(0) вернул подарок: %+v err=%v", byOwner, err)
+		}
 		if err := st.RevokeInvite(ctx, "gift1"); err != nil {
 			t.Fatal(err)
+		}
+		if inv, _ := st.GetInvite(ctx, "gift1"); inv == nil || inv.GiftStatus(time.Now().UTC()) != model.GiftStatusAvailable {
+			t.Fatalf("RevokeInvite не должен отзывать подарок: %+v", inv)
+		}
+		if err := st.DeleteInvite(ctx, "gift1"); err != nil {
+			t.Fatal(err)
+		}
+		if inv, _ := st.GetInvite(ctx, "gift1"); inv == nil || inv.GiftNumber != 24 {
+			t.Fatalf("DeleteInvite не должен удалять подарок: %+v", inv)
+		}
+
+		// Отзыв подарка через RevokeGift и активация отражаются состоянием; просрочка — по сроку.
+		if ok, err := st.RevokeGift(ctx, "gift1"); err != nil || !ok {
+			t.Fatalf("RevokeGift: ok=%v err=%v", ok, err)
 		}
 		if inv, _ := st.GetInvite(ctx, "gift1"); inv.GiftStatus(time.Now().UTC()) != model.GiftStatusRevoked {
 			t.Fatalf("отозванный подарок: %q", inv.GiftStatus(time.Now().UTC()))
@@ -73,9 +91,15 @@ func TestGiftInvitesStore(t *testing.T) {
 		if err := st.CreateInvite(ctx, claimed); err != nil {
 			t.Fatal(err)
 		}
+		if err := st.RevokeInvite(ctx, "gift2"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteInvite(ctx, "gift2"); err != nil {
+			t.Fatal(err)
+		}
 		if inv, _ := st.GetInvite(ctx, "gift2"); inv == nil || inv.GiftStatus(time.Now().UTC()) != model.GiftStatusActivated ||
-			inv.GiftRecipient != 777 || inv.GiftActivatedAt == "" {
-			t.Fatalf("активированный подарок: %+v", inv)
+			inv.Revoked || inv.GiftRecipient != 777 || inv.GiftActivatedAt == "" {
+			t.Fatalf("активированный подарок после RevokeInvite/DeleteInvite: %+v", inv)
 		}
 		past := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
 		if err := st.CreateInvite(ctx, &model.Invite{Code: "gift3", MaxUses: 1, ExpiresAt: past, Grant: model.InviteGrantGift}); err != nil {
@@ -85,24 +109,50 @@ func TestGiftInvitesStore(t *testing.T) {
 			t.Fatalf("просроченный подарок: %+v", inv)
 		}
 
-		// Обычное приглашение работает как прежде.
+		// Подарок в активной сверке также защищён от RevokeInvite и DeleteInvite.
+		if err := st.CreateInvite(ctx, &model.Invite{
+			Code: "gift4", MaxUses: 1, ExpiresAt: exp, Grant: model.InviteGrantGift,
+			GiftBatch: "batch-1", GiftNumber: 26,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Truncate(time.Second)
+		res, err := st.ReserveGiftAttempt(ctx, "gift4", 888, now, now.Add(30*24*time.Hour).Format(time.RFC3339))
+		if err != nil || res.Status != GiftReserveOK {
+			t.Fatalf("ReserveGiftAttempt: %+v err=%v", res, err)
+		}
+		if err := st.RevokeInvite(ctx, "gift4"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteInvite(ctx, "gift4"); err != nil {
+			t.Fatal(err)
+		}
+		if inv, _ := st.GetInvite(ctx, "gift4"); inv == nil || inv.Revoked {
+			t.Fatalf("подарок в сверке изменён через RevokeInvite/DeleteInvite: %+v", inv)
+		}
+		if att, _ := st.GiftAttempt(ctx, "gift4"); att == nil || att.State != model.GiftAttemptReserved {
+			t.Fatalf("попытка подарка в сверке пострадала: %+v", att)
+		}
+
+		// Обычное приглашение работает как прежде и попадает в ListInvitesBy(0).
 		if err := st.CreateInvite(ctx, &model.Invite{Code: "plain", MaxUses: 1}); err != nil {
 			t.Fatal(err)
+		}
+		if byOwner, err := st.ListInvitesBy(ctx, 0); err != nil || len(byOwner) != 1 || byOwner[0].Code != "plain" {
+			t.Fatalf("ListInvitesBy(0) должен вернуть только обычное приглашение: %+v err=%v", byOwner, err)
 		}
 		if ok, err := st.UseInvite(ctx, "plain", 1000000002, false); err != nil || !ok {
 			t.Fatalf("обычное приглашение: ok=%v err=%v", ok, err)
 		}
-
-		// Удаление подарка убирает и его строку из gift_invites: тот же код
-		// можно выпустить заново.
-		if err := st.DeleteInvite(ctx, "gift1"); err != nil {
+		if err := st.DeleteInvite(ctx, "plain"); err != nil {
 			t.Fatal(err)
 		}
-		if inv, _ := st.GetInvite(ctx, "gift1"); inv != nil {
-			t.Fatalf("удалённый подарок читается: %+v", inv)
+		if inv, _ := st.GetInvite(ctx, "plain"); inv != nil {
+			t.Fatalf("удалённое обычное приглашение читается: %+v", inv)
 		}
-		if err := st.CreateInvite(ctx, &model.Invite{Code: "gift1", MaxUses: 1, ExpiresAt: exp, Grant: model.InviteGrantGift}); err != nil {
-			t.Fatalf("повторный выпуск удалённого подарка: %v", err)
+		// Удаление обычного приглашения не затронуло подарки.
+		if inv, _ := st.GetInvite(ctx, "gift1"); inv == nil || inv.GiftNumber != 24 {
+			t.Fatalf("подарок исчез после удаления обычного приглашения: %+v", inv)
 		}
 	})
 }

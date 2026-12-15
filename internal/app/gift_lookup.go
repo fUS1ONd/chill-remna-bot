@@ -123,7 +123,7 @@ func (a *App) showGiftCard(ctx context.Context, chatID int64, inv *model.Invite)
 	lang := a.lang(chatID)
 	num := giftNumberText(inv.GiftNumber)
 	title := i18n.T(lang, "giftadm.card_title", num)
-	status := inv.GiftStatus(time.Now().UTC())
+	status := a.giftDisplayStatus(ctx, inv)
 	var stateText, body string
 	rows := make([][]models.InlineKeyboardButton, 0, 3)
 	switch status {
@@ -137,6 +137,12 @@ func (a *App) showGiftCard(ctx context.Context, chatID int64, inv *model.Invite)
 		rows = append(rows,
 			[]models.InlineKeyboardButton{btn(i18n.T(lang, "giftadm.btn_copy"), cbGiftAdm+":copy:"+strconv.Itoa(inv.GiftNumber))},
 			[]models.InlineKeyboardButton{btn(i18n.T(lang, "giftadm.btn_revoke"), cbGiftAdm+":revoke:"+strconv.Itoa(inv.GiftNumber))},
+		)
+	case model.GiftStatusChecking:
+		stateText = i18n.T(lang, "giftadm.state_checking")
+		body = i18n.T(lang, "giftadm.card_checking")
+		rows = append(rows,
+			[]models.InlineKeyboardButton{btn(i18n.T(lang, "giftadm.btn_refresh"), cbGiftAdm+":card:"+strconv.Itoa(inv.GiftNumber))},
 		)
 	case model.GiftStatusActivated:
 		stateText = i18n.T(lang, "giftadm.state_activated")
@@ -177,7 +183,7 @@ func (a *App) showGiftCopy(ctx context.Context, chatID int64, n int) {
 	if !ok {
 		return
 	}
-	if inv.GiftStatus(time.Now().UTC()) != model.GiftStatusAvailable {
+	if a.giftDisplayStatus(ctx, inv) != model.GiftStatusAvailable {
 		a.showGiftCard(ctx, chatID, inv)
 		return
 	}
@@ -212,10 +218,13 @@ func (a *App) showGiftRevokeConfirm(ctx context.Context, chatID int64, n int) {
 	if !ok {
 		return
 	}
-	switch inv.GiftStatus(time.Now().UTC()) {
+	switch a.giftDisplayStatus(ctx, inv) {
 	case model.GiftStatusAvailable:
 	case model.GiftStatusActivated:
 		a.showGiftRevokeStale(ctx, chatID, inv.GiftNumber)
+		return
+	case model.GiftStatusChecking:
+		a.showGiftRevokeChecking(ctx, chatID, inv.GiftNumber)
 		return
 	default:
 		a.showGiftCard(ctx, chatID, inv)
@@ -240,6 +249,18 @@ func (a *App) showGiftRevokeStale(ctx context.Context, chatID int64, n int) {
 	text := i18n.T(lang, "giftadm.stale_title") + "\n\n" + i18n.T(lang, "giftadm.stale_body")
 	a.sendKB(ctx, chatID, text, [][]models.InlineKeyboardButton{
 		{btn(i18n.T(lang, "giftadm.btn_card"), cbGiftAdm+":card:"+strconv.Itoa(n))},
+	})
+}
+
+func (a *App) showGiftRevokeChecking(ctx context.Context, chatID int64, n int) {
+	if chatID != a.cfg.AdminID {
+		a.sendGiftDenied(ctx, chatID, "")
+		return
+	}
+	lang := a.lang(chatID)
+	text := i18n.T(lang, "giftadm.checking_title") + "\n\n" + i18n.T(lang, "giftadm.checking_body")
+	a.sendKB(ctx, chatID, text, [][]models.InlineKeyboardButton{
+		{btn(i18n.T(lang, "giftadm.btn_refresh"), cbGiftAdm+":card:"+strconv.Itoa(n))},
 	})
 }
 
@@ -277,9 +298,12 @@ func (a *App) applyGiftRevoke(ctx context.Context, chatID int64, n int) {
 	if !ok {
 		return
 	}
-	switch inv.GiftStatus(time.Now().UTC()) {
+	switch a.giftDisplayStatus(ctx, inv) {
 	case model.GiftStatusActivated:
 		a.showGiftRevokeStale(ctx, chatID, inv.GiftNumber)
+		return
+	case model.GiftStatusChecking:
+		a.showGiftRevokeChecking(ctx, chatID, inv.GiftNumber)
 		return
 	case model.GiftStatusAvailable:
 	default:
@@ -307,8 +331,12 @@ func (a *App) applyGiftRevoke(ctx context.Context, chatID int64, n int) {
 		a.showGiftRevokeError(ctx, chatID, n)
 		return
 	}
-	if updated.GiftStatus(time.Now().UTC()) == model.GiftStatusActivated {
+	switch a.giftDisplayStatus(ctx, updated) {
+	case model.GiftStatusActivated:
 		a.showGiftRevokeStale(ctx, chatID, updated.GiftNumber)
+		return
+	case model.GiftStatusChecking:
+		a.showGiftRevokeChecking(ctx, chatID, updated.GiftNumber)
 		return
 	}
 	a.showGiftCard(ctx, chatID, updated)

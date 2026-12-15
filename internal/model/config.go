@@ -160,11 +160,11 @@ func (i *Invite) GiftStatus(now time.Time) string {
 	if !i.Gift() {
 		return GiftStatusInvalid
 	}
-	if i.Revoked || i.GiftState == GiftStateRevoked {
-		return GiftStatusRevoked
-	}
 	if i.GiftState == GiftStateActivated || i.GiftActivatedAt != "" || i.GiftRecipient != 0 || i.Used > 0 {
 		return GiftStatusActivated
+	}
+	if i.Revoked || i.GiftState == GiftStateRevoked {
+		return GiftStatusRevoked
 	}
 	if i.ExpiresAt != "" {
 		if exp, err := time.Parse(time.RFC3339, i.ExpiresAt); err == nil && !exp.After(now) {

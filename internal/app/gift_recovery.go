@@ -170,7 +170,7 @@ func (a *App) findGiftRecoveryUser(ctx context.Context, panel *remnawave.Client,
 // исходным сроком из попытки (без повторной записи и удвоения), при
 // подтверждённом отсутствии выдачи освобождает попытку с учётом срока
 // активации. Неопределённый исход оставляет попытку ждать сверки.
-func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecoveryResult {
+func (a *App) reconcileGiftAttempt(ctx context.Context, code string) (res GiftRecoveryResult) {
 	code = strings.ToLower(strings.TrimSpace(code))
 	if code == "" || len(code) > 64 {
 		return GiftRecoveryResult{Outcome: GiftRecoveryNone}
@@ -219,6 +219,15 @@ func (a *App) reconcileGiftAttempt(ctx context.Context, code string) GiftRecover
 		return GiftRecoveryResult{Outcome: GiftRecoveryPending, Recipient: att.TelegramID, Deadline: deadline}
 	}
 	defer done()
+	// При неопределённом исходе сдвигаем updated_at, чтобы застрявшие попытки
+	// уходили в конец очереди PendingGiftAttempts и не задерживали свежие.
+	defer func() {
+		if res.Outcome == GiftRecoveryPending {
+			dbCtx, cancel := finalizeDBContext(ctx)
+			_ = st.TouchGiftAttempt(dbCtx, code, a.serverNow())
+			cancel()
+		}
+	}()
 
 	// Перечитываем попытку под защитой от параллельной сверки: пока ждали
 	// очередь, исход мог уже зафиксироваться или подарок освободиться.

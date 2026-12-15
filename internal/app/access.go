@@ -571,6 +571,14 @@ func (a *App) showInvite(ctx context.Context, chatID int64, code string) {
 		a.showInvites(ctx, chatID, 0)
 		return
 	}
+	if inv.Gift() {
+		if inv.GiftNumber > 0 {
+			a.showGiftCard(ctx, chatID, inv)
+		} else {
+			a.showGiftAdminStart(ctx, chatID, false, 0)
+		}
+		return
+	}
 	link := a.inviteLink(ctx, inv.Code)
 	if link == "" {
 		link = i18n.T(lang, "inv.no_link", inv.Code)
@@ -634,6 +642,14 @@ func (a *App) showInviteUses(ctx context.Context, chatID int64, code string, pag
 	inv, err := a.store.GetInvite(ctx, code)
 	if err != nil || inv == nil {
 		a.showInvites(ctx, chatID, 0)
+		return
+	}
+	if inv.Gift() {
+		if inv.GiftNumber > 0 {
+			a.showGiftCard(ctx, chatID, inv)
+		} else {
+			a.showGiftAdminStart(ctx, chatID, false, 0)
+		}
 		return
 	}
 	if page < 0 {
@@ -741,8 +757,13 @@ func (a *App) onAccess(ctx context.Context, chatID int64, val string) {
 		a.showOwnerUserInvites(ctx, chatID, p)
 	case "revoke":
 		if a.store != nil && arg != "" {
-			// Отзыв Приглашения пользователя возвращает в их список.
+			// Отзыв Приглашения пользователя возвращает в их список; подарки
+			// отзываются только через раздел подарков.
 			inv, _ := a.store.GetInvite(ctx, arg)
+			if inv != nil && inv.Gift() {
+				a.showGiftAdminStart(ctx, chatID, false, 0)
+				return
+			}
 			_ = a.store.RevokeInvite(ctx, arg)
 			if inv != nil && inv.FromUser() {
 				a.showOwnerUserInvites(ctx, chatID, 0)
@@ -752,6 +773,10 @@ func (a *App) onAccess(ctx context.Context, chatID int64, val string) {
 		a.showInvites(ctx, chatID, 0)
 	case "del":
 		if a.store != nil && arg != "" {
+			if inv, _ := a.store.GetInvite(ctx, arg); inv != nil && inv.Gift() {
+				a.showGiftAdminStart(ctx, chatID, false, 0)
+				return
+			}
 			_ = a.store.DeleteInvite(ctx, arg)
 		}
 		a.showInvites(ctx, chatID, 0)

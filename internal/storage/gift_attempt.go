@@ -66,7 +66,7 @@ func (b *base) PendingGiftAttempts(ctx context.Context, limit int) ([]model.Gift
 	rows, err := b.db.QueryContext(ctx,
 		"SELECT code, tg_id, state, planned_expire, activated_at, started_at, updated_at "+
 			"FROM gift_attempts WHERE state IN ('reserved', 'uncertain') "+
-			"ORDER BY started_at ASC, code ASC LIMIT "+b.ph(1), limit)
+			"ORDER BY updated_at ASC, started_at ASC, code ASC LIMIT "+b.ph(1), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +80,39 @@ func (b *base) PendingGiftAttempts(ctx context.Context, limit int) ([]model.Gift
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// TouchGiftAttempt обновляет updated_at у ожидающей попытки, чтобы застрявшие
+// записи уходили в конец очереди PendingGiftAttempts и не блокировали свежие.
+func (b *base) TouchGiftAttempt(ctx context.Context, code string, now time.Time) error {
+	at := now.UTC().Format(time.RFC3339)
+	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
+	_, err := b.db.ExecContext(ctx,
+		"UPDATE gift_attempts SET updated_at = "+b.ph(1)+
+			" WHERE code = "+b.ph(2)+" AND state IN ('reserved', 'uncertain')",
+		at, code)
+	return err
+}
+
+// HasActiveGiftAttempt сообщает, что по аккаунту идёт незавершённая попытка
+// активации подарка или удерживается слот выдачи в gift_attempt_accounts.
+func (b *base) HasActiveGiftAttempt(ctx context.Context, tgID int64) (bool, error) {
+	if tgID == 0 {
+		return false, nil
+	}
+	var n int
+	if err := b.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM gift_attempt_accounts WHERE account_id = "+b.ph(1), tgID).Scan(&n); err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	if err := b.db.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM gift_attempts WHERE tg_id = "+b.ph(1)+" AND state IN ('reserved', 'uncertain')", tgID).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // ReserveGiftAttempt атомарно проверяет доступность подарка, историю и

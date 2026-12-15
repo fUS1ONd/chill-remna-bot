@@ -493,5 +493,22 @@ func TestGiftAttemptPendingList(t *testing.T) {
 		if err != nil || len(limited) != 1 || limited[0].Code != first {
 			t.Fatalf("лимит списка: %+v err=%v", limited, err)
 		}
+
+		// После TouchGiftAttempt застрявшая запись уходит в конец очереди и не
+		// вызывает голодание более свежей попытки.
+		t3 := gaTime(t, "2026-12-15T15:05:00Z")
+		if err := st.TouchGiftAttempt(ctx, first, t3); err != nil {
+			t.Fatal(err)
+		}
+		reordered, err := st.PendingGiftAttempts(ctx, 10)
+		if err != nil || len(reordered) != 2 {
+			t.Fatalf("очередь после TouchGiftAttempt: %+v err=%v", reordered, err)
+		}
+		if reordered[0].Code != second || reordered[1].Code != first {
+			t.Fatalf("после TouchGiftAttempt first должен уйти в конец, получили: [%s, %s]", reordered[0].Code, reordered[1].Code)
+		}
+		if limited2, err := st.PendingGiftAttempts(ctx, 1); err != nil || len(limited2) != 1 || limited2[0].Code != second {
+			t.Fatalf("лимит после TouchGiftAttempt: %+v err=%v", limited2, err)
+		}
 	})
 }

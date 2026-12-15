@@ -92,8 +92,14 @@ type Storage interface {
 	// GiftAttempt читает сохранённую попытку по коду подарка.
 	GiftAttempt(ctx context.Context, code string) (*model.GiftAttempt, error)
 	// PendingGiftAttempts возвращает попытки, ожидающие сверки с панелью
-	// (reserved/uncertain), начиная с самых ранних, не больше limit.
+	// (reserved/uncertain), начиная с самых давно обновлявшихся, не больше limit.
 	PendingGiftAttempts(ctx context.Context, limit int) ([]model.GiftAttempt, error)
+	// TouchGiftAttempt обновляет updated_at у ожидающей попытки, чтобы
+	// застрявшие записи уходили в конец очереди PendingGiftAttempts.
+	TouchGiftAttempt(ctx context.Context, code string, now time.Time) error
+	// HasActiveGiftAttempt сообщает, что у аккаунта есть активная попытка
+	// активации подарка (reserved/uncertain) или удерживаемый слот выдачи.
+	HasActiveGiftAttempt(ctx context.Context, tgID int64) (bool, error)
 	// MarkGiftAttemptUncertain переводит зарезервированную попытку в ожидание
 	// сверки: подарок не освобождается до установления исхода.
 	MarkGiftAttemptUncertain(ctx context.Context, code string, tgID int64, at string) error
@@ -3249,10 +3255,10 @@ func (b *base) ListInvites(ctx context.Context) ([]model.Invite, error) {
 	return b.queryInvites(ctx, "SELECT "+inviteCols+inviteFrom+" ORDER BY i.created_at DESC")
 }
 
-// ListInvitesBy — Приглашения одного Автора, свежие первыми.
+// ListInvitesBy — Приглашения одного Автора, свежие первыми (без подарков).
 func (b *base) ListInvitesBy(ctx context.Context, author int64) ([]model.Invite, error) {
 	return b.queryInvites(ctx,
-		"SELECT "+inviteCols+inviteFrom+" WHERE i.created_by = "+b.ph(1)+" ORDER BY i.created_at DESC, i.code", author)
+		"SELECT "+inviteCols+inviteFrom+" WHERE i.created_by = "+b.ph(1)+" AND COALESCE(i.grant_kind, '') <> 'gift' ORDER BY i.created_at DESC, i.code", author)
 }
 
 // UseInvite тратит одну активацию приглашения и записывает, кто пришёл.
@@ -3376,7 +3382,7 @@ func (b *base) UserInviteStats(ctx context.Context) (model.UserInviteStats, erro
 func (b *base) RevokeInvite(ctx context.Context, code string) error {
 	_, err := b.db.ExecContext(ctx,
 		// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1), code)
+		"UPDATE invites SET revoked = 1 WHERE code = "+b.ph(1)+" AND COALESCE(grant_kind, '') <> 'gift'", code)
 	return err
 }
 
@@ -3386,14 +3392,20 @@ func (b *base) DeleteInvite(ctx context.Context, code string) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM invite_uses WHERE code = "+b.ph(1), code); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM gift_invites WHERE code = "+b.ph(1), code); err != nil {
-		return err
-	}
 	// #nosec G202 -- b.ph выдаёт только placeholder драйвера ($1/?), значения передаются биндовыми параметрами
-	if _, err := tx.ExecContext(ctx, "DELETE FROM invites WHERE code = "+b.ph(1), code); err != nil {
+	res, err := tx.ExecContext(ctx,
+		"DELETE FROM invites WHERE code = "+b.ph(1)+" AND COALESCE(grant_kind, '') <> 'gift'", code)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return tx.Commit()
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM invite_uses WHERE code = "+b.ph(1), code); err != nil {
 		return err
 	}
 	return tx.Commit()

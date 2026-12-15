@@ -35,10 +35,11 @@ import (
 // решать за человека судьбу оплаченного, и ошибка стоит ему дней.
 
 var (
-	errBindOnlyEmail = errors.New("привязка доступна аккаунту, заведённому по почте")
-	errBindBusy      = errors.New("у этого Telegram уже есть аккаунт в боте — напишите в поддержку")
-	errBindDenied    = errors.New("доступ к боту для этого Telegram ограничен")
-	errBindPanel     = errors.New("сервис временно недоступен, попробуйте позже")
+	errBindOnlyEmail  = errors.New("привязка доступна аккаунту, заведённому по почте")
+	errBindBusy       = errors.New("у этого Telegram уже есть аккаунт в боте — напишите в поддержку")
+	errBindDenied     = errors.New("доступ к боту для этого Telegram ограничен")
+	errBindPanel      = errors.New("сервис временно недоступен, попробуйте позже")
+	errBindGiftActive = errors.New("сейчас идёт проверка активации подарка — попробуйте чуть позже")
 )
 
 // bindMu делает привязку строго последовательной. Операция редкая, а две
@@ -67,11 +68,26 @@ func (a *App) CabinetBindTelegram(ctx context.Context, tgID, newTgID int64) (int
 	bindMu.Lock()
 	defer bindMu.Unlock()
 
+	// Сериализуем перенос аккаунта с активацией подарка по обоим
+	// идентификаторам: порядок замков bindMu -> finalizeUserLk единый (bindMu
+	// берётся только здесь), взаимные блокировки исключены.
+	unlockGift := a.lockGiftAccounts([]int64{tgID, newTgID})
+	defer unlockGift()
+
 	// Аккаунт мог переехать, пока запрос ждал замка.
 	if u, _ := a.store.GetUser(ctx, tgID); u == nil {
 		return 0, errBindOnlyEmail
 	} else if u.Blocked {
 		return 0, errors.New("доступ заблокирован")
+	}
+	for _, id := range []int64{tgID, newTgID} {
+		active, err := a.store.HasActiveGiftAttempt(ctx, id)
+		if err != nil {
+			return 0, errors.New("не удалось проверить активацию подарка, попробуйте позже")
+		}
+		if active {
+			return 0, errBindGiftActive
+		}
 	}
 	// Закрытый бот (приглашения/вайтлист): привязка к Telegram, которого бот не
 	// пускает, заперла бы человека снаружи вместе с его оплаченной подпиской.

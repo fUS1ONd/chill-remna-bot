@@ -229,6 +229,35 @@ func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) 
 	if (wu != nil || tgID < 0) && (wu == nil || wu.VerifiedAt == "") {
 		return web.GiftActivateDTO{Error: "подтвердите почту"}
 	}
+	// Кнопка «Проверить статус» в вебе ходит в этот же эндпоинт: если по коду
+	// висит попытка в ожидании сверки (uncertain, либо зависшая reserved),
+	// сначала сверяем её с панелью, чтобы сразу вернуть подтверждённый исход
+	// или повторить выдачу после освобождения. Свежую reserved не трогаем —
+	// выдача прямо сейчас идёт в панели.
+	if att, err := a.store.GiftAttempt(ctx, code); err == nil && att != nil {
+		reconcile := att.State == model.GiftAttemptUncertain
+		if !reconcile && att.State == model.GiftAttemptReserved && !a.giftIsActive(code) {
+			if started, err := time.Parse(time.RFC3339, att.StartedAt); err == nil &&
+				!a.serverNow().Before(started.Add(giftRecoveryInterval)) {
+				reconcile = true
+			}
+		}
+		if reconcile {
+			rec := a.reconcileGiftAttempt(ctx, code)
+			if rec.Outcome == GiftRecoveryActivated && rec.RecoveredNow &&
+				rec.Recipient > 0 && rec.Recipient != tgID {
+				a.sendGiftRecoveredScreen(ctx, rec.Recipient, rec.ExpireAt)
+			}
+			if rec.Outcome == GiftRecoveryPending {
+				return web.GiftActivateDTO{
+					State:    model.GiftStatusChecking,
+					Deadline: rec.Deadline,
+					Outcome:  GiftOutcomeChecking,
+					Verified: true,
+				}
+			}
+		}
+	}
 	res := a.ActivateGift(ctx, tgID, code)
 	dto := web.GiftActivateDTO{
 		Deadline: res.Deadline,

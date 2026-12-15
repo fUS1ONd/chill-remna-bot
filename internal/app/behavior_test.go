@@ -699,7 +699,7 @@ func (s *fakeStore) ListInvitesBy(_ context.Context, author int64) ([]model.Invi
 	defer s.mu.Unlock()
 	var out []model.Invite
 	for _, inv := range s.invites {
-		if inv.CreatedBy == author {
+		if inv.CreatedBy == author && !inv.Gift() {
 			out = append(out, *inv)
 		}
 	}
@@ -796,13 +796,18 @@ func (s *fakeStore) InviteUses(_ context.Context, code string, limit, offset int
 func (s *fakeStore) RevokeInvite(_ context.Context, code string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if inv := s.invites[code]; inv != nil {
+	if inv := s.invites[code]; inv != nil && !inv.Gift() {
 		inv.Revoked = true
 	}
 	return nil
 }
 
 func (s *fakeStore) DeleteInvite(_ context.Context, code string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if inv := s.invites[code]; inv == nil || inv.Gift() {
+		return nil
+	}
 	delete(s.invites, code)
 	kept := s.inviteUses[:0]
 	for _, u := range s.inviteUses {
@@ -2015,6 +2020,21 @@ func (s *fakeStore) AccountFootprint(_ context.Context, tgID int64) (storage.Acc
 		if u.TgID == tgID {
 			fp.Active = true
 		}
+	}
+	for _, inv := range s.invites {
+		if inv.Gift() && inv.GiftRecipient == tgID {
+			fp.Active = true
+			return fp, nil
+		}
+	}
+	for _, att := range s.giftAttempts {
+		if att.TelegramID == tgID {
+			fp.Active = true
+			return fp, nil
+		}
+	}
+	if s.giftAttemptAccounts[tgID] != "" {
+		fp.Active = true
 	}
 	return fp, nil
 }
