@@ -655,10 +655,33 @@ function devicesBlock(s){
   });
   return h+'</div>';
 }
-function gbText(b){
+function gbNum(b){
   var gb=(Number(b)||0)/1073741824;
   var s=gb.toFixed(1);
-  return (s.slice(-2)==='.0'?s.slice(0,-2):s)+' ГБ';
+  return s.slice(-2)==='.0'?s.slice(0,-2):s;
+}
+function gbText(b){return gbNum(b)+' ГБ';}
+function giftUntilText(s){return s.gift_until||s.expire_at||'';}
+function giftDevicesText(s){
+  if(!s.devices_ok)return '';
+  return s.has_limit?((Number(s.devices_used)||0)+' из '+s.device_limit):String(Number(s.devices_used)||0);
+}
+// Подарочная подписка после активации и привязки: срок, остаток трафика,
+// устройства и обычные серверы без обхода белых списков — как в образце 11.
+function giftSubCard(s){
+  var used=Number(s.traffic_used)||0,lim=Number(s.traffic_limit)||0;
+  var left=Math.max(0,lim-used),pct=lim>0?Math.min(100,Math.round(left*100/lim)):0;
+  var dev=giftDevicesText(s);
+  var h='<div class="card hero glow"><div class="top"><span class="status">'+IC.gift+'🎁 Подарочная подписка</span></div>'+
+    '<div class="title" style="font-size:20px;margin-top:6px">До '+esc(giftUntilText(s))+'</div>';
+  if(s.traffic_ok){
+    h+='<div class="tline" style="margin-top:12px"><span class="status">'+IC.bolt+'Трафик</span><b>'+
+      esc('Осталось '+(lim>0?gbNum(left)+' из '+gbNum(lim)+' ГБ':gbText(used)+' · безлимит'))+'</b></div>';
+    if(lim>0)h+='<div class="tbar'+(pct>=90?' hi':'')+'"><i style="width:'+pct+'%"></i></div>';
+  }
+  if(dev!=='')h+='<div class="hint" style="margin-top:10px">'+esc('Подключено устройств — '+dev)+'</div>';
+  h+='<div class="hint" style="margin-top:6px">'+esc('Обычные серверы без обхода белых списков.')+'</div>';
+  return h+'</div>';
 }
 // Add-on ("доп-сервер") state: its nodes are merged into the same subscription
 // link, so its traffic must be visible here too — otherwise running out shows up
@@ -1828,11 +1851,39 @@ async function openAccount(){
     h+='<div class="card"><div class="hint">Подтверждение открывает оплату, пополнение и промокоды.</div>'+
       '<button class="btn" style="margin-top:10px" onclick="resendVerify(this)">Отправить письмо ещё раз</button></div>';
   }
+  var bs=STATE.bindState||'idle';
   if(!a.tg_linked){
-    h+='<div class="sec-title">'+IC.bolt+'Привязать Telegram</div><div class="card">'+
-      '<div class="hint">После привязки в кабинет можно будет входить кнопкой Telegram, а бот в чате станет показывать эту же подписку. Ссылка подписки не изменится.</div>'+
-      '<div class="hint" style="margin-top:6px">Привязка возможна, только если у этого Telegram ещё нет аккаунта в боте.</div>'+
-      '<div class="tgwrap" style="margin-top:12px"><div id="tgbind"></div></div></div>';
+    if(bs==='waiting'){
+      h+='<div class="sec-title">'+IC.bolt+'Ждём подтверждения</div><div class="card">'+
+        '<div class="hint" style="margin-top:0">Подтвердите привязку в Telegram. Подписка в кабинете продолжает работать.</div>'+
+        '<button class="btn sec" style="margin-top:12px" onclick="bindCancel()">Отменить</button></div>';
+    }else if(bs==='error'){
+      h+='<div class="sec-title">'+IC.bolt+'Привязать Telegram</div><div class="card">'+
+        '<b>Telegram не привязан</b>'+
+        '<div class="hint">Подписка осталась в кабинете. Попробуйте привязать Telegram ещё раз.</div>'+
+        '<div class="btnrow"><button class="btn" onclick="bindRetry()">Попробовать снова</button>'+
+        '<button class="btn sec" onclick="openMySub()">Моя подписка</button></div></div>';
+    }else{
+      h+='<div class="sec-title">'+IC.bolt+'Привязать Telegram</div><div class="card">'+
+        '<div class="hint" style="margin-top:0">В боте появится ваша подписка. Ссылка для подключения останется прежней.</div>'+
+        '<div class="hint" style="margin-top:6px">Привязка возможна, только если у этого Telegram ещё нет аккаунта в боте.</div>'+
+        '<div class="tgwrap" style="margin-top:12px"><div id="tgbind"></div></div></div>';
+    }
+  }else if(bs==='done'){
+    var doneSub='';
+    var s=STATE.sub||{};
+    if(s.active){
+      doneSub+='<div class="hint" style="margin-top:8px">До '+esc(giftUntilText(s))+'</div>';
+      if(s.traffic_ok){
+        var used=Number(s.traffic_used)||0,lim=Number(s.traffic_limit)||0;
+        doneSub+='<div class="hint">'+esc('Осталось '+(lim>0?gbNum(Math.max(0,lim-used))+' из '+gbNum(lim)+' ГБ':gbText(used)))+'</div>';
+      }
+      var bd=giftDevicesText(s);
+      if(bd!=='')doneSub+='<div class="hint">'+esc('Подключено устройств — '+bd)+'</div>';
+      if(s.gift)doneSub+='<div class="hint">Обычные серверы без обхода белых списков.</div>';
+    }
+    h+='<div class="sec-title">'+IC.bolt+'Telegram</div><div class="card"><b>Telegram привязан</b>'+doneSub+
+      '<button class="btn" style="margin-top:12px" onclick="openConnect()">'+IC.download+'Подключить VPN</button></div>';
   }
   var hl=h;h='';
   if(a.has_password){
@@ -1848,7 +1899,7 @@ async function openAccount(){
   h=deskSplit(hl,h);
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="openMore()">← Назад</button></div>';
   view(h,openMore);
-  if(!a.tg_linked)mountTGWidget('tgbind','onTGBind','Привязать Telegram');
+  if(!a.tg_linked&&bs==='idle')mountTGWidget('tgbind','onTGBind','Привязать Telegram');
 }
 // mountTGWidget ставит кнопку входа Telegram. Мест два — вход и привязка;
 // fn — имя обработчика, он получает тело запроса на сервер. Способ входа
@@ -1891,11 +1942,26 @@ function mountTGWidget(elID,fn,label){
   if(TG_CFG){put(TG_CFG);return;}
   api('/api/cabinet/config').then(function(c){TG_CFG=c;put(c);},function(){});
 }
-window.onTGBind=function(body){
-  post('/api/cabinet/tg/bind',body).then(function(r){
-    if(r&&r.token){TOKEN=r.token;setStoredToken(r.token);haptic('ok');toast('Telegram привязан','ok');STATE.acct=null;boot();return;}
+function bindCancel(){haptic('tap');STATE.bindState='idle';openAccount();}
+function bindRetry(){haptic('tap');STATE.bindState='idle';openAccount();}
+function openMySub(){boot();}
+window.onTGBind=async function(body){
+  STATE.bindState='waiting';
+  if(PAGE==='account')openAccount();
+  try{
+    var r=await post('/api/cabinet/tg/bind',body);
+    if(r&&r.token){
+      TOKEN=r.token;setStoredToken(r.token);haptic('ok');toast('Telegram привязан','ok');
+      STATE.acct=null;STATE.bindState='done';
+      boot().then(function(){if(TOKEN)openAccount();});
+      return;
+    }
+    STATE.bindState='error';if(PAGE==='account')openAccount();
     toast('Не удалось привязать','err');
-  }).catch(function(e){haptic('err');toast(e.message||'Не удалось привязать','err');});
+  }catch(e){
+    STATE.bindState='error';if(PAGE==='account')openAccount();
+    haptic('err');toast(e.message||'Не удалось привязать','err');
+  }
 };
 async function changePass(el){
   var o=document.getElementById('pwOld'),n=document.getElementById('pwNew'),n2=document.getElementById('pwNew2');

@@ -437,7 +437,10 @@ var L={ru:{
  theme:'Оформление',th_auto:'Авто',th_light:'Светлая',th_dark:'Тёмная',th_hint:'«Авто» повторяет тему Telegram или системы.',
  acct:'Аккаунт',email:'Почта',addr:'Адрес',verified:'подтверждён',not_verified:'не подтверждён',tg_linked:'привязан',tg_not:'не привязан',
  verify_title:'Подтвердите почту',verify_trial:'После подтверждения откроется пробный период.',verify_text:'Письмо со ссылкой отправлено на %s. Пока адрес не подтверждён, оплата и пополнение недоступны.',resend:'Отправить письмо ещё раз',mail_sent:'Письмо отправлено',
- bind_tg:'Привязать Telegram',bind_text:'После привязки в кабинет можно входить кнопкой Telegram, а бот в чате покажет эту же подписку. Ссылка подписки не изменится.',bind_ok:'Telegram привязан',bind_fail:'Не удалось привязать',
+ bind_tg:'Привязать Telegram',bind_text:'В боте появится ваша подписка. Ссылка для подключения останется прежней.',bind_ok:'Telegram привязан',bind_fail:'Не удалось привязать',
+ bind_wait_title:'Ждём подтверждения',bind_wait_text:'Подтвердите привязку в Telegram. Подписка в кабинете продолжает работать.',bind_cancel:'Отменить',
+ bind_err_title:'Telegram не привязан',bind_err_text:'Подписка осталась в кабинете. Попробуйте привязать Telegram ещё раз.',bind_retry:'Попробовать снова',my_sub:'Моя подписка',
+ gift_sub_title:'🎁 Подарочная подписка',gift_until:'До',gift_traffic:'Осталось %s из %s ГБ',gift_devices:'Подключено устройств — %s',gift_nowl:'Обычные серверы без обхода белых списков.',connect_vpn:'Подключить VPN',
  pass_change:'Сменить пароль',pass_old:'Текущий пароль',pass_new:'Новый пароль (мин. 8)',pass_new2:'Новый пароль ещё раз',pass_note:'Все остальные входы в аккаунт будут завершены.',
  pass_fill:'Заполните все поля',pass_mismatch:'Пароли не совпадают',pass_short:'Пароль слишком короткий',pass_ok:'Пароль изменён',
  logout:'Выйти',logout_hint:'Завершить вход в кабинет на этом устройстве. Подписка и баланс останутся.',login:'Вход',login_text:'Войдите через Telegram или по почте.',via_tg:'Через Telegram',tg_sign_in:'Войти через Telegram',tg_fail:'Не удалось войти через Telegram',tg_off:'Вход через Telegram сейчас недоступен',via_email:'По почте',password:'Пароль',
@@ -510,7 +513,10 @@ var L={ru:{
  theme:'Appearance',th_auto:'Auto',th_light:'Light',th_dark:'Dark',th_hint:'“Auto” follows Telegram or the system theme.',
  acct:'Account',email:'Email',addr:'Address',verified:'verified',not_verified:'not verified',tg_linked:'linked',tg_not:'not linked',
  verify_title:'Confirm your email',verify_trial:'After that a free trial becomes available.',verify_text:'A link was sent to %s. Until the address is confirmed, payments and top-ups are unavailable.',resend:'Send again',mail_sent:'Email sent',
- bind_tg:'Link Telegram',bind_text:'After linking you can sign in with Telegram, and the bot chat shows the same subscription. The subscription link stays the same.',bind_ok:'Telegram linked',bind_fail:'Could not link',
+ bind_tg:'Link Telegram',bind_text:'After linking, the bot will show your subscription. The connection link stays the same.',bind_ok:'Telegram linked',bind_fail:'Could not link',
+ bind_wait_title:'Waiting for confirmation',bind_wait_text:'Confirm the link in Telegram. The subscription in the cabinet keeps working.',bind_cancel:'Cancel',
+ bind_err_title:'Telegram not linked',bind_err_text:'Your subscription is still in the cabinet. Try linking Telegram again.',bind_retry:'Try again',my_sub:'My subscription',
+ gift_sub_title:'🎁 Gift subscription',gift_until:'Until',gift_traffic:'Left: %s of %s GB',gift_devices:'Connected devices — %s',gift_nowl:'Standard servers without whitelist bypass.',connect_vpn:'Connect VPN',
  pass_change:'Change password',pass_old:'Current password',pass_new:'New password (min. 8)',pass_new2:'Repeat new password',pass_note:'All other sign-ins will be ended.',
  pass_fill:'Fill in all fields',pass_mismatch:'Passwords do not match',pass_short:'Password is too short',pass_ok:'Password changed',
  logout:'Sign out',logout_hint:'Sign out of the cabinet on this device. Your subscription and balance stay.',login:'Sign in',login_text:'Sign in with Telegram or email.',via_tg:'With Telegram',tg_sign_in:'Sign in with Telegram',tg_fail:'Could not sign in with Telegram',tg_off:'Telegram sign-in is unavailable right now',via_email:'With email',password:'Password',
@@ -793,7 +799,8 @@ function methods(p,d){
 }
 function trafficMethods(list,d){var hp=!!String(d.price||'').trim();return list.filter(function(m){if(m==='tribute')return false;if(m==='stars')return d.stars>0;return hp;});}
 function apWhen(){var ap=STATE.ap||{};if(!ap.days||ap.days<=0)return T('ap_day');return T('ap_before',ap.days+' '+daysW(ap.days));}
-function gb(b){var g=(Number(b)||0)/1073741824,s=g.toFixed(1);return (s.slice(-2)==='.0'?s.slice(0,-2):s)+' '+T('gb');}
+function gbN(b){var g=(Number(b)||0)/1073741824,s=g.toFixed(1);return s.slice(-2)==='.0'?s.slice(0,-2):s;}
+function gb(b){return gbN(b)+' '+T('gb');}
 function addsubT(s){if(!s.addsub_ok)return null;if(s.addsub_off)return T('addsub_off');if(s.addsub_exhausted)return T('addsub_out');if(!s.addsub_limit)return T('unlimited');var l=Number(s.addsub_limit)-Number(s.addsub_used||0);return gb(l>0?l:0);}
 
 /* ---------- главная ---------- */
@@ -1628,7 +1635,27 @@ SCREENS.account=async function(){
   if(a.email){h+='<div class="kv"><span class="k">'+esc(T('email'))+'</span><span class="v">'+esc(a.email)+'</span></div><div class="kv"><span class="k">'+esc(T('addr'))+'</span><span class="v" style="color:'+(a.email_verified?'var(--ok)':'var(--bad)')+'">'+esc(a.email_verified?T('verified'):T('not_verified'))+'</span></div>';}
   h+='<div class="kv"><span class="k">Telegram</span><span class="v" style="overflow-wrap:anywhere">'+esc(a.tg_linked?(a.tg_name||T('tg_linked')):T('tg_not'))+'</span></div></div>';
   if(a.email&&!a.email_verified&&a.mail_on)h+='<button class="btn sec" style="margin-top:12px" onclick="resend(this)">'+esc(T('resend'))+'</button>';
-  if(!a.tg_linked)h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_text'))+'</div><div class="hint">'+esc(T('bind_only'))+'</div><div class="tgw" id="tgbind"></div></div>';
+  var bs=STATE.bindState||'idle';
+  if(!a.tg_linked){
+    if(bs==='waiting'){
+      h+='<div class="sect">'+esc(T('bind_wait_title'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_wait_text'))+'</div><button class="btn sec" style="margin-top:12px" onclick="bindCancel()">'+esc(T('bind_cancel'))+'</button></div>';
+    }else if(bs==='error'){
+      h+='<div class="sect">'+esc(T('bind_err_title'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_err_text'))+'</div><div class="stack" style="margin-top:12px"><button class="btn" onclick="bindRetry()">'+esc(T('bind_retry'))+'</button><button class="btn sec" onclick="goHome()">'+esc(T('my_sub'))+'</button></div></div>';
+    }else{
+      h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="hint" style="margin-top:0">'+esc(T('bind_text'))+'</div><div class="hint">'+esc(T('bind_only'))+'</div><div class="tgw" id="tgbind"></div></div>';
+    }
+  }else if(bs==='done'){
+    var ds=STATE.sub||{},details='';
+    if(ds.active){
+      var du=Number(ds.traffic_used)||0,dl=Number(ds.traffic_limit)||0;
+      details+='<div class="hint" style="margin-top:8px">'+esc(T('gift_until'))+' '+esc(ds.gift_until||ds.expire_at||'')+'</div>';
+      if(ds.traffic_ok)details+='<div class="hint">'+esc(dl>0?T('gift_traffic',gbN(Math.max(0,dl-du)),gbN(dl)):T('traffic_unl'))+'</div>';
+      if(ds.devices_ok)details+='<div class="hint">'+esc(T('gift_devices',ds.has_limit?((Number(ds.devices_used)||0)+' из '+ds.device_limit):String(Number(ds.devices_used)||0)))+'</div>';
+      if(ds.gift)details+='<div class="hint">'+esc(T('gift_nowl'))+'</div>';
+    }
+    h+='<div class="sect">'+esc(T('bind_tg'))+'</div><div class="card flat" style="margin-top:0"><div class="t" style="font-weight:650">'+esc(T('bind_ok'))+'</div>'+details+
+      '<button class="btn" style="margin-top:12px" onclick="go(\'connect\')">'+IC.download+esc(T('connect_vpn'))+'</button></div>';
+  }
   var hl=h;h='';
   if(a.has_password)h+='<div class="sect">'+esc(T('pass_change'))+'</div><div class="card flat stack" style="margin-top:0"><input id="pw0" class="field" type="password" autocomplete="current-password" placeholder="'+esc(T('pass_old'))+'"><input id="pw1" class="field" type="password" autocomplete="new-password" placeholder="'+esc(T('pass_new'))+'"><input id="pw2" class="field" type="password" autocomplete="new-password" placeholder="'+esc(T('pass_new2'))+'"><button class="btn" onclick="changePass(this)">'+esc(T('save'))+'</button><div class="hint">'+esc(T('pass_note'))+'</div></div>';
   if(DESK&&!a.has_password)h+='<div class="card"><div class="t" style="font-weight:650">'+esc(T('logout'))+'</div><div class="hint">'+esc(T('logout_hint'))+'</div>'+
@@ -1636,7 +1663,7 @@ SCREENS.account=async function(){
   else h+='<button class="btn danger" style="margin-top:16px" onclick="logout()">'+IC.logout+esc(T('logout'))+'</button>';
   h=dsplit(hl,h);
   view(h);
-  if(!a.tg_linked)mountTG('tgbind','onTGBind',T('bind_tg'));
+  if(!a.tg_linked&&bs==='idle')mountTG('tgbind','onTGBind',T('bind_tg'));
 };
 // Кнопка входа Telegram: новая библиотека telegram-login.js, если в конфиге
 // есть client_id (так решил админ), иначе прежний виджет telegram-widget.js —
@@ -1667,7 +1694,15 @@ function mountTG(id,fn,label){
   if(TG_CFG){put(TG_CFG);return;}
   api('/api/cabinet/config').then(function(c){TG_CFG=c;put(c);},function(){});
 }
-window.onTGBind=function(body){post('/api/cabinet/tg/bind',body).then(function(r){if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);toast(T('bind_ok'),'ok');STATE.acct=null;boot();return;}toast(T('bind_fail'),'err');}).catch(function(e){toast(e.message||T('bind_fail'),'err');});};
+function bindCancel(){STATE.bindState='idle';rerender();}
+function bindRetry(){STATE.bindState='idle';rerender();}
+window.onTGBind=function(body){
+  STATE.bindState='waiting';if(CUR&&CUR.name==='account')rerender();
+  post('/api/cabinet/tg/bind',body).then(function(r){
+    if(r&&r.token){TOKEN=r.token;store('cab_tok',r.token);haptic('ok');toast(T('bind_ok'),'ok');STATE.acct=null;STATE.bindState='done';boot().then(function(){if(TOKEN)go('account');});return;}
+    STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(T('bind_fail'),'err');
+  }).catch(function(e){STATE.bindState='error';if(CUR&&CUR.name==='account')rerender();toast(e.message||T('bind_fail'),'err');});
+};
 async function changePass(el){
   var v=function(i){var e=document.getElementById(i);return e?e.value:'';};
   var o=v('pw0'),n=v('pw1'),n2=v('pw2');

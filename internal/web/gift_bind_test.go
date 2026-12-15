@@ -26,7 +26,7 @@ func TestGiftBindPagesMatchApprovedMockup(t *testing.T) {
 		"Подключено устройств — ",
 		"Обычные серверы без обхода белых списков.",
 		"Подключить VPN",
-		"sub.gift",
+		"s.gift",
 		"bindState",
 		"/api/cabinet/tg/bind",
 	}
