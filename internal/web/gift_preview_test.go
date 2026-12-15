@@ -106,3 +106,31 @@ func TestGiftPreviewEndpoint(t *testing.T) {
 		t.Fatalf("длинный код: state=%q, giftCode=%q", over.State, f.giftCode)
 	}
 }
+
+// Отозванная, просроченная и активированная web-ссылка отдают только
+// состояние: ни кода, ни получателя, ни чужих данных в ответе нет.
+func TestGiftPreviewEndpointRevokedExpiredActivatedNoLeak(t *testing.T) {
+	for _, state := range []string{"revoked", "expired", "activated"} {
+		f := &fakeMini{giftResp: GiftPreviewDTO{State: state}}
+		h := gateServer(t, f)
+		const secret = "GiftSecretCodeDoNotLeak"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, gateReq(http.MethodGet, "/api/cabinet/gift?inv="+secret, "", "", "203.0.113.93"))
+		if w.Code != http.StatusOK || f.giftCode != secret {
+			t.Fatalf("%s: код %d, передан код %q", state, w.Code, f.giftCode)
+		}
+		var got GiftPreviewDTO
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: %v", state, err)
+		}
+		if got.State != state || got.Invite {
+			t.Fatalf("%s: ответ %+v", state, got)
+		}
+		if strings.Contains(w.Body.String(), secret) || strings.Contains(w.Body.String(), "1000000999") {
+			t.Fatalf("%s: ответ раскрыл код/получателя: %s", state, w.Body.String())
+		}
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: кеширование ответа %q", state, w.Header().Get("Cache-Control"))
+		}
+	}
+}

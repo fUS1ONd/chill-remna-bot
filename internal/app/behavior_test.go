@@ -482,8 +482,11 @@ type fakeStore struct {
 	invites    map[string]*model.Invite
 	inviteUses []model.InviteUse
 	giftSeq    int
-	autopays   map[int64]*model.AutoPay
-	seq        int64
+	// revokeGiftErr — чем ответит отзыв подарка: проверка экрана ошибки и
+	// редактирования секрета в журнале.
+	revokeGiftErr error
+	autopays      map[int64]*model.AutoPay
+	seq           int64
 	// receipts — чеки «Мой налог» по ключу «провайдер/id платежа».
 	receipts map[string]*model.Receipt
 	// addPaymentErr — пока задана, запись платежа падает не по дублю.
@@ -645,6 +648,34 @@ func (s *fakeStore) GetInvite(_ context.Context, code string) (*model.Invite, er
 	}
 	cp := *s.invites[code]
 	return &cp, nil
+}
+
+func (s *fakeStore) GetGiftByNumber(_ context.Context, number int) (*model.Invite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, inv := range s.invites {
+		if inv.Gift() && inv.GiftNumber == number {
+			cp := *inv
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *fakeStore) RevokeGift(_ context.Context, code string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revokeGiftErr != nil {
+		return false, s.revokeGiftErr
+	}
+	inv := s.invites[code]
+	if inv == nil || !inv.Gift() || inv.Revoked || inv.Used > 0 ||
+		inv.GiftState == model.GiftStateActivated || inv.GiftActivatedAt != "" || inv.GiftRecipient != 0 {
+		return false, nil
+	}
+	inv.Revoked = true
+	inv.GiftState = model.GiftStateRevoked
+	return true, nil
 }
 
 func (s *fakeStore) ListInvitesBy(_ context.Context, author int64) ([]model.Invite, error) {
