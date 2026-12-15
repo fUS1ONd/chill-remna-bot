@@ -422,7 +422,7 @@ function setStoredToken(t){try{if(WEB)localStorage.setItem('cab_tok',t||'');}cat
 function clearToken(){try{if(WEB)localStorage.removeItem('cab_tok');}catch(e){}TOKEN=null;}
 function lsGet(k){try{return WEB?localStorage.getItem(k):null;}catch(e){return null;}}
 function lsSet(k,v){try{if(!WEB)return;if(v)localStorage.setItem(k,v);else localStorage.removeItem(k);}catch(e){}}
-let STATE={balanceK:0,methods:[]};
+let STATE={balanceK:0,methods:[],gift:null};
 let backFn=null; // current back handler for TG BackButton
 /* Тексты экрана открытия подарка — одобренный образец 01-entry.html. */
 var GIFT_UI={
@@ -711,6 +711,7 @@ function render(me,menu,sub,plans){
   var fresh=((plans&&plans.plans)||[]).concat(((plans&&plans.traffic)||[]).filter(function(p){return !webStarsOnly((p.durations||[])[0]);}));
   var extra=(STATE.plans||[]).filter(function(p){return p.link&&!fresh.some(function(q){return q.code===p.code;});});
   STATE.plans=fresh.concat(extra);
+  STATE.gift=(plans&&plans.gift)||null;
   STATE.plansNotice=(plans&&plans.notice)||'';
   STATE.sub=sub||{};
   // Согласие на входе: тот же гейт, что в чате — до «Принимаю» экран один.
@@ -866,12 +867,40 @@ function openRenew(){
 }
 function openPlans(){
   haptic('tap');PAGE='plans';
+  if(STATE.gift&&STATE.gift.active&&STATE.plans.some(function(p){return !isTraffic(p);})){renderGiftStorefront();return;}
   if(STATE.plans.length===1){openPlan(STATE.plans[0].code);return;}
   var h='<div class="stagger">';
   if(STATE.plans.length)h+=plansGridHTML();
   else h+='<div class="card"><div class="hint center">'+esc(STATE.plansNotice||'Тарифов пока нет')+'</div></div>';
   h+=promoCard();
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
+  view(h,boot);
+}
+function giftLine(d){
+  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' ГБ'):'Безлимит';
+  var dv=(d&&d.devices>0)?(d.devices+' '+plural(d.devices,'устройство','устройства','устройств')):(d&&d.devices_unlim?'без лимита устройств':'');
+  return dv?gb+' · '+dv:gb;
+}
+function giftNewLine(d){
+  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' ГБ'):'Безлимит';
+  var dv=(d&&d.devices>0)?(d.devices+' устройств'):'без лимита устройств';
+  return gb+' нового трафика · до '+dv;
+}
+function giftTermsFor(d){return (d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';}
+function renderGiftStorefront(){
+  var g=STATE.gift||{},terms=g.terms||'';
+  if(!terms){STATE.plans.forEach(function(p){var d=(p.durations||[])[0];if(!terms&&d)terms=giftTermsFor(d);});}
+  var h='<div class="stagger"><div class="h1" style="margin-top:8px">Выберите тариф</div>'+
+    '<div class="hint">'+esc(terms)+'</div><div class="hint">После оплаты вы получите полный пакет трафика.</div>'+
+    '<div class="pgrid">';
+  STATE.plans.forEach(function(p){
+    var ds=p.durations||[];if(!ds.length)return;
+    var d=ds[0];for(var i=0;i<ds.length;i++)if(ds[i].preferred){d=ds[i];break;}
+    h+='<div class="pcard'+(p.own?' own':'')+'" onclick="openPlan(\''+jsq(p.code)+'\')">'+
+      '<div class="pn">'+esc(planTitle(p))+'</div>'+
+      '<div class="ps">'+esc(giftLine(d))+'</div><div class="pp">'+esc(priceLab(d))+'</div></div>';
+  });
+  h+='</div><button class="btn ghost back" style="margin-top:16px" onclick="boot()">← Назад</button></div>';
   view(h,boot);
 }
 
@@ -1020,6 +1049,10 @@ function openPlan(code,renew){
     '<div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Тариф</span>'+IC.bolt+'</div>'+
     '<div class="title">'+esc(planTitle(p))+'</div>'+
     (p.description?'<div class="hint" style="margin-top:4px">'+esc(p.description)+'</div>':'')+'</div>';
+  if(STATE.gift&&STATE.gift.active){
+    var gd=(p.durations||[])[0];
+    h+='<div class="card"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(gd))+'</div><div class="hint">После оплаты вы получите полный пакет трафика.</div></div>';
+  }
   // Условия своего тарифа поменялись с прошлой покупки — сказать до оплаты.
   if(renew&&p.own&&STATE.menu&&STATE.menu.renew_note)h+='<div class="card"><div class="hint">'+esc(STATE.menu.renew_note)+'</div></div>';
   if(p.addsub_name){
@@ -1078,10 +1111,11 @@ function buyPlan(code,months){
   var p=planByCode(code),d=durByMonths(p,months);
   if(!p||!d){boot();return;}
   var methods=payMethods(p,d);
-  if(!methods.length){toast('Оплата временно недоступна. Попробуйте через бота.','err');return;}
+  if(!(STATE.gift&&STATE.gift.active&&!isTraffic(p))&&!methods.length){toast('Оплата временно недоступна. Попробуйте через бота.','err');return;}
   // Согласие с документами: тот же гейт, что в чате (сервер всё равно откажет
   // в счёте, поэтому спрашиваем до выбора способа).
   if(STATE.menu&&STATE.menu.legal_accept&&legalDocs().length){legalGate(code,months);return;}
+  if(STATE.gift&&STATE.gift.active&&!isTraffic(p)){renderGiftConfirm(code,months,p,d);return;}
   var label=priceLab(d);
   var h='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Оформление</span>'+IC.bolt+'</div>'+
     '<div class="payhead"><div class="title">'+esc(planTitle(p))+' · '+termWord(months)+'</div><div class="bigprice">'+esc(label.trim())+'</div></div></div>';
@@ -1130,6 +1164,57 @@ function buyPlan(code,months){
   h+='<button class="btn ghost back" style="margin-top:16px" onclick="'+(STATE.plans.length>1?'openPlan(\''+jsq(code)+'\')':'boot()')+'">← Назад</button></div>';
   view(h,STATE.plans.length>1?function(){openPlan(code);}:boot);
 }
+function renderGiftConfirm(code,months,p,d){
+  var terms=giftTermsFor(d),bal=STATE.balanceK||0;
+  var h='<div class="stagger"><div class="card hero glow"><div class="top"><span class="status"><span class="dot"></span>Оплата</span>'+IC.bolt+'</div>'+
+    '<div class="title">Проверьте покупку</div></div>'+
+    '<div class="card"><div class="frow"><span class="l">Тариф</span><b>«'+esc(planTitle(p))+'»</b></div>'+
+    '<div class="frow"><span class="l">Срок</span><b>'+esc(termWord(months))+'</b></div>'+
+    '<div class="frow"><span class="l">Действует до</span><b>'+esc(d.gift_final_date||'')+'</b></div>'+
+    '<div class="frow"><span class="l">К оплате</span><b>'+esc(priceLab(d))+'</b></div>'+
+    '<div class="hint" style="margin-top:10px">'+esc(terms)+'</div>'+
+    '<div class="hint" style="color:var(--text)">'+esc(giftNewLine(d))+'</div>'+
+    '<div class="hint">На балансе '+esc(rub(bal))+' ₽</div>'+
+    '<button class="btn" style="margin-top:14px" onclick="pay(\''+jsq(code)+'\','+months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">Оплатить с баланса · '+esc(priceLab(d))+'</button></div>';
+  var methods=payMethods(p,d).filter(function(m){return m!=='balance';});
+  if(methods.length){
+    h+='<div class="sec-title">Способ оплаты</div>';
+    if(DESK)h+='<div class="paygrid">';
+    methods.forEach(function(m){
+      if(DESK)h+='<div class="pcell">';
+      h+='<button class="btn sec paym" onclick="pay(\''+jsq(code)+'\','+months+',\''+m+'\',this,\''+jsq(String(d.price||''))+'\')">'+payBody(m,METHOD_LABELS[m]||m,'')+'</button>';
+      if(DESK)h+='</div>';
+    });
+    if(DESK)h+='</div>';
+  }
+  if(STATE.menu&&STATE.menu.legal_on_pay&&legalDocs().length)h+='<div class="hint" style="margin-top:12px">Оплачивая, вы принимаете '+legalLinks()+'.</div>';
+  h+='<button class="btn ghost back" style="margin-top:16px" onclick="openPlans()">← Назад к тарифам</button></div>';
+  view(h,openPlans);
+}
+function renderGiftResult(kind,u,code,months){
+  var h='<div class="stagger"><div class="card center" style="margin-top:18px">';
+  if(kind==='ok'){
+    var days=u.gift_days||0;
+    h+='<div class="title">✅ Тариф подключён</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">«'+esc(u.plan_name)+'» действует до '+esc(u.final_date)+'.</div>'+
+      '<div class="hint" style="color:var(--text)">Обход белых списков уже доступен. Все '+days+' '+plural(days,'день','дня','дней')+' подарка сохранены.</div>'+
+      '<div class="hint">С баланса списано '+esc(rub(u.cost_kopecks))+' ₽. Осталось '+esc(rub(u.balance_kopecks))+' ₽.</div>'+
+      '<button class="btn" style="margin-top:14px" onclick="boot()">Подключить VPN</button></div></div>';
+  }else if(kind==='short'){
+    h+='<div class="title">Не хватает '+esc(rub(u.shortfall_kopecks))+' ₽</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">На балансе '+esc(rub(u.balance_kopecks))+' ₽. Тариф «'+esc(u.plan_name)+'» стоит '+esc(rub(u.cost_kopecks))+' ₽.</div>'+
+      '<div class="hint">Пополнение само по себе не подключает тариф.</div>'+
+      '<button class="btn" style="margin-top:14px" onclick="openMore()">Пополнить баланс</button>'+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">Назад к тарифам</button></div></div>';
+  }else{
+    h+='<div class="title">Оплата не прошла</div>'+
+      '<div class="hint" style="margin-top:10px;font-size:15px;color:var(--text)">Деньги не списаны. Подарок продолжает действовать до '+esc(u.gift_until_short||'')+'.</div>'+
+      '<button class="btn" style="margin-top:14px" onclick="giftRetryCheckout(\''+jsq(code)+'\','+months+')">Попробовать снова</button>'+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">Назад к тарифам</button></div></div>';
+  }
+  view(h,null);
+}
+function giftRetryCheckout(code,months){buyPlan(code,months);}
 async function openTraffic(){
   haptic('tap');PAGE='plans';skSimple();setBack(boot);
   var r;try{r=await api('/api/miniapp/traffic');}catch(e){toast('Ошибка: '+e.message,'err');boot();return;}
@@ -1225,9 +1310,18 @@ function payTab(){if(!WEB)return null;try{var w=window.open('','_blank');if(w){t
 function payTabGo(w,u){if(!w||w.closed||!/^(https?:|tg:)/i.test(String(u||'')))return false;try{w.location.href=u;return true;}catch(e){return false;}}
 async function pay(plan,months,method,el,shownPrice,pack){
   haptic('tap');busy(el,true);
+  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack);
   var tab=(method==='balance'||method==='p2p')?null:payTab();
+  if(giftBal){view('<div class="stagger"><div class="card center" style="margin-top:18px"><div class="title">Проверяем оплату…</div><div class="hint">Повторно платить не нужно.</div></div></div>',null);}
   // p2p_inapp: реквизиты перевода и чек принимаются прямо здесь, а не в чате.
   try{const r=await post('/api/miniapp/checkout',{plan:plan,months:months,method:method,price:shownPrice||'',p2p_inapp:true,pack:pack||''});
+    if(giftBal&&r.upgrade){
+      if(r.upgrade.ok){haptic('ok');renderGiftResult('ok',r.upgrade,plan,months);}
+      else if(r.upgrade.insufficient){haptic('err');renderGiftResult('short',r.upgrade,plan,months);}
+      else if(r.upgrade.failed){haptic('err');renderGiftResult('failed',r.upgrade,plan,months);}
+      else{toast(r.error||'Не удалось оплатить','err');}
+      return;
+    }
     if(r.ok&&r.pay_url&&payTabGo(tab,r.pay_url)){tab=null;openWait(r.pay_url,r.issued_at);return;}
     if(r.ok&&(r.sub_url||r.done)){haptic('ok');if(r.message)toast(r.message,'ok');boot();return;}
     if(r.ok&&r.p2p_card){if(r.message)toast(r.message,'ok');renderP2PCard(r.p2p_card,r.p2p_amount,r.p2p_req_id,r.p2p_topup);return;}
@@ -1847,7 +1941,7 @@ async function renderLogin(){
   if(NOFX)app.innerHTML='<div class="authwrap"><div class="sk sk-hero" style="height:118px"></div><div class="sk sk-row" style="height:320px"></div></div>';
   setBack(null);
   balchip.style.display='none';balchip.innerHTML='';
-  STATE={balanceK:0,methods:[]};
+  STATE={balanceK:0,methods:[],gift:null};
   var cfg={};try{cfg=await api('/api/cabinet/config');}catch(e){}
   // Чат, показанный вошедшему, на экране входа не остаётся: чужой скрипт со
   // страницы не снять, поэтому она загружается заново.

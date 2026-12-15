@@ -449,7 +449,15 @@ var L={ru:{
  month1:'месяц',month2:'месяца',month5:'месяцев',day1:'день',day2:'дня',day5:'дней',
  strat_NO_RESET:'не сбрасывается',strat_DAY:'каждый день',strat_WEEK:'каждый понедельник',strat_MONTH:'1-го числа каждого месяца',strat_MONTH_ROLLING:'каждый месяц в день подключения',
  renew_gone:'Тариф, которым вы пользовались, больше недоступен. Выберите новый — действующая подписка не пострадает.',
- plan_link_fail:'Тариф по этой ссылке недоступен',per_month:'%s / мес'
+ plan_link_fail:'Тариф по этой ссылке недоступен',per_month:'%s / мес',
+ gift_choose:'Выберите тариф',gift_confirm:'Проверьте покупку',gift_plan:'Тариф',gift_period:'Срок',gift_until:'Действует до',gift_to_pay:'К оплате',
+ gift_note:'После оплаты вы получите полный пакет трафика.',gift_pay:'Оплатить с баланса · %s',gift_back_plans:'Назад к тарифам',
+ gift_new:'%s нового трафика · до %s',gift_balance:'На балансе %s',gift_wait:'Проверяем оплату…',gift_wait_note:'Повторно платить не нужно.',
+ gift_short:'Не хватает %s',gift_short_body:'На балансе %s. Тариф «%s» стоит %s.',gift_short_note:'Пополнение само по себе не подключает тариф.',
+ gift_topup:'Пополнить баланс',gift_failed:'Оплата не прошла',gift_failed_body:'Деньги не списаны. Подарок продолжает действовать до %s.',
+ gift_retry:'Попробовать снова',gift_ok:'✅ Тариф подключён',gift_ok_plan:'«%s» действует до %s.',
+ gift_ok_keep:'Обход белых списков уже доступен. Все %s подарка сохранены.',gift_ok_charge:'С баланса списано %s. Осталось %s.',
+ gift_done:'Подключить VPN'
 },en:{
  account_title:'Account',loading_fail:'Failed to load',open_tg:'Open it from Telegram',
  back:'Back',copy:'Copy',copy_link:'Copy link',open:'Open',opening:'Opening the payment page…',gb:'GB',dev1:'device',dev2:'devices',dev5:'devices',bind_only:'Linking works only if this Telegram has no bot account yet.',choose_file:'Choose file',home:'Home',copied:'Copied',copy_fail:'Could not copy',error:'Error',done:'Done',
@@ -508,7 +516,15 @@ var L={ru:{
  month1:'month',month2:'months',month5:'months',day1:'day',day2:'days',day5:'days',
  strat_NO_RESET:'never',strat_DAY:'every day',strat_WEEK:'every Monday',strat_MONTH:'on the 1st of every month',strat_MONTH_ROLLING:'every month on the day you joined',
  renew_gone:'The plan you used is no longer available. Pick a new one — your current subscription is not affected.',
- plan_link_fail:'The plan from this link is unavailable',per_month:'%s / mo'
+ plan_link_fail:'The plan from this link is unavailable',per_month:'%s / mo',
+ gift_choose:'Choose a plan',gift_confirm:'Review your purchase',gift_plan:'Plan',gift_period:'Term',gift_until:'Active until',gift_to_pay:'To pay',
+ gift_note:'After payment you will receive the full traffic package.',gift_pay:'Pay from balance · %s',gift_back_plans:'Back to plans',
+ gift_new:'%s of new traffic · up to %s',gift_balance:'Balance %s',gift_wait:'Checking payment…',gift_wait_note:'No need to pay again.',
+ gift_short:'Short by %s',gift_short_body:'Balance %s. The «%s» plan costs %s.',gift_short_note:'A top-up alone does not activate the plan.',
+ gift_topup:'Top up balance',gift_failed:'Payment failed',gift_failed_body:'No money was charged. The gift remains active until %s.',
+ gift_retry:'Try again',gift_ok:'✅ Plan activated',gift_ok_plan:'«%s» is active until %s.',
+ gift_ok_keep:'Bypassing blocklists is already available. All %s of the gift are kept.',gift_ok_charge:'Charged %s from balance. %s left.',
+ gift_done:'Connect VPN'
 }};
 function T(k){var d=L[STATE.lang]||L.ru;var s=(k in d)?d[k]:(L.ru[k]||k);for(var i=1;i<arguments.length;i++)s=s.replace('%s',arguments[i]);return s;}
 function plural(n,a,b,c){if(STATE.lang==='en')return Math.abs(n)===1?a:c;n=Math.abs(n)%100;var d=n%10;if(n>10&&n<20)return c;if(d>1&&d<5)return b;if(d===1)return a;return c;}
@@ -652,7 +668,7 @@ var SECTS={traffic:'home',packpay:'home',home:'home',plans:'plans',plan:'plans',
 // К списку тарифов с экрана тарифа: пришли из списка — просто назад, иначе
 // список встаёт на место тарифа, и «Назад» в нём ведёт туда же, куда вёл бы.
 function toPlans(){var t=STACK[STACK.length-1];if(t&&t.name==='plans'){goBack();return;}go('plans',undefined,{replace:true});}
-function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1){go('plan',{code:STATE.plans[0].code});return;}go(name);}
+function navTo(name){haptic();STACK=[];CUR=null;if(name==='plans'&&STATE.plans.length===1&&!(STATE.gift&&STATE.gift.active)){go('plan',{code:STATE.plans[0].code});return;}go(name);}
 function renderSide(on){
   var side=document.getElementById('side');if(!side)return;
   document.body.classList.toggle('noside',!on);
@@ -725,6 +741,32 @@ function addsubBits(p){
 }
 function trafficT(d){return d&&d.traffic_gb>0?d.traffic_gb+' '+T('gb'):T('traffic_unl');}
 function planSubT(d){return (d&&d.traffic_text?d.traffic_text:trafficT(d))+(!d?'':d.devices>0?' · '+d.devices+' '+plural(d.devices,T('dev1'),T('dev2'),T('dev5')):d.devices_unlim?' · '+T('dev_unl'):'');}
+function giftLine(d){
+  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' '+T('gb')):T('traffic_unl');
+  var dv=(d&&d.devices>0)?(d.devices+' '+plural(d.devices,T('dev1'),T('dev2'),T('dev5'))):(d&&d.devices_unlim?T('dev_unl'):'');
+  return dv?gb+' · '+dv:gb;
+}
+function giftNewLine(d){
+  var gb=(d&&d.traffic_gb>0)?(d.traffic_gb+' '+T('gb')):T('traffic_unl');
+  var dv=(d&&d.devices>0)?(d.devices+' '+T('dev5')):T('dev_unl');
+  return T('gift_new',gb,dv);
+}
+function giftTermsFor(d){
+  return (d&&d.gift_terms)||(STATE.gift&&STATE.gift.terms)||'';
+}
+function giftStorefrontHTML(){
+  var g=STATE.gift||{},terms=g.terms||'';
+  if(!terms){STATE.plans.forEach(function(p){var d=(p.durations||[])[0];if(!terms&&d)terms=giftTermsFor(d);});}
+  var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('gift_choose'))+'</div>'+
+    '<div class="hint">'+esc(terms)+'</div><div class="hint">'+esc(T('gift_note'))+'</div><div class="plans-grid">';
+  STATE.plans.forEach(function(p){
+    var ds=p.durations||[];if(!ds.length)return;
+    var d=ds[0];for(var i=0;i<ds.length;i++)if(ds[i].preferred){d=ds[i];break;}
+    h+='<button class="plan" onclick="go(\'plan\',{code:\''+jsq(p.code)+'\'})"><div class="pt"><span class="pn">'+esc(planTitle(p))+'</span><span class="pp">'+esc(price(d))+'</span></div>'+
+      '<div class="pd">'+esc(giftLine(d))+'</div></button>';
+  });
+  return h+'</div>'+promoLink();
+}
 function methods(p,d){
   var out=[];if(STATE.balanceK>0)out.push('balance');
   (STATE.methods||[]).forEach(function(m){if(m==='balance')return;if(WEB&&m==='stars')return;if(m==='tribute'&&!p.tribute)return;out.push(m);});
@@ -859,6 +901,7 @@ function whatsList(p,d){
 
 /* ---------- тарифы ---------- */
 function openPlans(){
+  if(STATE.gift&&STATE.gift.active){go('plans');return;}
   if(STATE.plans.length===1){go('plan',{code:STATE.plans[0].code});return;}
   go('plans');
 }
@@ -869,6 +912,7 @@ function openRenew(){
   openPlans();
 }
 SCREENS.plans=function(){
+  if(STATE.gift&&STATE.gift.active){view(giftStorefrontHTML());return;}
   var h=backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('plans'))+'</div><div class="plans-grid dwide">';
   if(!STATE.plans.length&&STATE.plansNotice)h+='<div class="note info">'+esc(STATE.plansNotice)+'</div>';
   h+=planCards();
@@ -886,6 +930,7 @@ SCREENS.plan=function(a){
   var top=STATE.plans.length>1?'<button class="back keep" onclick="toPlans()">'+IC.left+esc(T('other_plans'))+'</button>':backBtn();
   var h=top+'<div style="margin-top:8px"><div class="h1">'+esc(planTitle(p))+'</div>'+(p.description?'<div class="hint">'+esc(p.description)+'</div>':'')+'</div>';
   if(p.own&&a.renew&&STATE.menu.renew_note)h+='<div class="note">'+esc(STATE.menu.renew_note)+'</div>';
+  if(STATE.gift&&STATE.gift.active)h+='<div class="note"><div class="hint" style="margin-top:0">'+esc(giftTermsFor(d))+'</div><div class="hint">'+esc(T('gift_note'))+'</div></div>';
   var hHead=h;h='';
   h+='<div class="sect">'+esc(T(isTraffic(p)?'price_lbl':'period'))+'</div>';
   ds.forEach(function(x){
@@ -928,7 +973,7 @@ SCREENS.plan=function(a){
 function pickDur(code,m){haptic();CUR.arg.months=m;rerender();}
 function toCheckout(code,months){
   var p=planBy(code);if(!p)return;
-  if(!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
+  if(!(STATE.gift&&STATE.gift.active)&&!methods(p,durBy(p,months)).length){toast(T('no_methods'),'err');return;}
   if(STATE.menu.legal_accept&&legalDocs().length){go('legalgate',{code:code,months:months});return;}
   go('checkout',{code:code,months:months});
 }
@@ -939,6 +984,7 @@ function mNote(m){var N=(STATE.menu&&STATE.menu.pay_notes)||{};return N[m]||'';}
 var M_IC={balance:'wallet',stars:'star',yookassa:'card',cryptobot:'coins',platega:'card',heleket:'coins',tribute:'card',yoomoney:'wallet',ym:'wallet',p2p:'send'};
 SCREENS.checkout=function(a){
   var p=planBy(a.code),d=durBy(p,a.months);if(!p||!d){goHome();return;}
+  if(STATE.gift&&STATE.gift.active&&!isTraffic(p)){giftConfirmScreen(a,p,d);return;}
   var h=backBtn()+'<div class="card" style="margin-top:8px"><span class="lbl">'+esc(planTitle(p))+' · '+esc(termW(a.months))+'</span><div class="big">'+esc(price(d))+'</div></div>';
   var hl=h+(DESK?whatsList(p,d):'');h='';
   h+='<div class="sect">'+esc(T('pay_with'))+'</div><div class="list"'+(DESK?' style="margin-top:0"':'')+'>';
@@ -953,6 +999,54 @@ SCREENS.checkout=function(a){
   h=dsplit(hl,h);
   view(h);
 };
+function giftConfirmScreen(a,p,d){
+  var terms=giftTermsFor(d),bal=STATE.balanceK||0,finalDate=d.gift_final_date||'';
+  var h=backBtn()+'<div class="card" style="margin-top:8px"><div class="h2">'+esc(T('gift_confirm'))+'</div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_plan'))+'</span><span class="v">«'+esc(planTitle(p))+'»</span></div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_period'))+'</span><span class="v">'+esc(termW(a.months))+'</span></div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_until'))+'</span><span class="v">'+esc(finalDate)+'</span></div>'+
+    '<div class="kv"><span class="k">'+esc(T('gift_to_pay'))+'</span><span class="v">'+esc(price(d))+'</span></div>'+
+    '<div class="hint">'+esc(terms)+'</div>'+
+    '<div class="hint" style="color:var(--text)">'+esc(giftNewLine(d))+'</div>'+
+    '<div class="hint">'+esc(T('gift_balance',rub(bal)))+'</div>'+
+    '<button class="btn" style="margin-top:12px" onclick="pay(\''+jsq(a.code)+'\','+a.months+',\'balance\',this,\''+jsq(String(d.price||''))+'\')">'+esc(T('gift_pay',price(d)))+'</button></div>';
+  var ms=methods(p,d).filter(function(m){return m!=='balance';});
+  if(ms.length){
+    h+='<div class="sect">'+esc(T('pay_with'))+'</div><div class="list">';
+    ms.forEach(function(m){
+      var sub=mNote(m);
+      h+='<button class="item" onclick="pay(\''+jsq(a.code)+'\','+a.months+',\''+jsq(m)+'\',this,\''+jsq(String(d.price||''))+'\')"><span class="ic">'+IC[M_IC[m]||'card']+'</span><span class="tx"><div class="t">'+esc(mName(m))+'</div>'+(sub?'<div class="s" style="white-space:pre-line;overflow-wrap:anywhere">'+esc(sub)+'</div>':'')+'</span>'+CHEV+'</button>';
+    });
+    h+='</div>';
+  }
+  h+='<button class="btn ghost" style="margin-top:12px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button>';
+  view(h);
+}
+function giftResultScreen(kind,u,code,months){
+  var h='';
+  if(kind==='ok'){
+    var days=u.gift_days||0;
+    h='<div class="card center" style="margin-top:18px"><div class="h2">'+esc(T('gift_ok'))+'</div>'+
+      '<div class="hint" style="font-size:15px;color:var(--text)">'+esc(T('gift_ok_plan',u.plan_name,u.final_date))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(T('gift_ok_keep',days+' '+daysW(days)))+'</div>'+
+      '<div class="hint">'+esc(T('gift_ok_charge',rub(u.cost_kopecks),rub(u.balance_kopecks)))+'</div>'+
+      '<button class="btn" style="margin-top:12px" onclick="refresh().then(function(){go(\'connect\')},goHome)">'+esc(T('gift_done'))+'</button>'+
+      '<button class="btn ghost" style="margin-top:8px" onclick="refresh().then(goHome,goHome)">'+esc(T('home'))+'</button></div>';
+  }else if(kind==='short'){
+    h='<div class="card" style="margin-top:18px"><div class="h2">'+esc(T('gift_short',rub(u.shortfall_kopecks)))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(T('gift_short_body',rub(u.balance_kopecks),u.plan_name,rub(u.cost_kopecks)))+'</div>'+
+      '<div class="hint">'+esc(T('gift_short_note'))+'</div>'+
+      (STATE.menu&&STATE.menu.topup_on?'<button class="btn" style="margin-top:12px" onclick="go(\'wallet\')">'+esc(T('gift_topup'))+'</button>':'')+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
+  }else{
+    h='<div class="card" style="margin-top:18px"><div class="h2">'+esc(T('gift_failed'))+'</div>'+
+      '<div class="hint" style="color:var(--text)">'+esc(T('gift_failed_body',u.gift_until_short||''))+'</div>'+
+      '<button class="btn" style="margin-top:12px" onclick="giftRetryCheckout(\''+jsq(code)+'\','+months+')">'+esc(T('gift_retry'))+'</button>'+
+      '<button class="btn sec" style="margin-top:8px" onclick="openPlans()">'+esc(T('gift_back_plans'))+'</button></div>';
+  }
+  return backBtn()+h;
+}
+function giftRetryCheckout(code,months){go('checkout',{code:code,months:months});}
 /* Браузер пускает новую вкладку только прямо в обработчике нажатия: после
    ожидания ответа сервера (счёт создаётся не мгновенно) window.open уже
    блокируется. Поэтому в кабинете вкладка открывается сразу по нажатию, а
@@ -969,9 +1063,20 @@ function payTabGo(w,url){
 }
 async function pay(code,months,method,el,shown,pack){
   haptic();busy(el,true);
+  var giftBal=!!(method==='balance'&&STATE.gift&&STATE.gift.active&&!pack);
   var tab=(method==='balance'||method==='p2p')?null:payTab();
+  if(giftBal){
+    view('<div class="card center" style="margin-top:18px"><div class="spin"></div><div class="h2" style="margin-top:14px">'+esc(T('gift_wait'))+'</div><div class="hint">'+esc(T('gift_wait_note'))+'</div></div>');
+  }
   try{
     var r=await post('/api/miniapp/checkout',{plan:code,months:months,method:method,price:shown||'',p2p_inapp:true,pack:pack||''});
+    if(giftBal&&r.upgrade){
+      if(r.upgrade.ok){haptic('ok');giftResultScreen('ok',r.upgrade,code,months);}
+      else if(r.upgrade.insufficient){haptic('err');giftResultScreen('short',r.upgrade,code,months);}
+      else if(r.upgrade.failed){haptic('err');giftResultScreen('failed',r.upgrade,code,months);}
+      else{toast(r.error||T('pay_fail'),'err');}
+      return;
+    }
     if(r.ok&&r.pay_url&&payTabGo(tab,r.pay_url)){tab=null;guardOn();go('wait',{url:r.pay_url,since:r.issued_at});return;}
     if(r.ok&&(r.sub_url||r.done)){toast(r.message||T('paid_ok'),'ok');await refresh();goHome();return;}
     if(r.ok&&r.p2p_card){if(r.message)toast(r.message);go('p2p',{card:r.p2p_card,amount:r.p2p_amount,req:r.p2p_req_id,topup:!!r.p2p_topup},{replace:true});return;}
@@ -1514,7 +1619,7 @@ async function changePass(el){
   catch(e){toast(e.message||T('error'),'err');}
   busy(el,false);
 }
-function logout(){store('cab_tok',null);TOKEN=null;STATE={balanceK:0,methods:[],plans:[],menu:{},sub:{},lang:STATE.lang};paintBalance();renderLogin();}
+function logout(){store('cab_tok',null);TOKEN=null;STATE={balanceK:0,methods:[],plans:[],menu:{},sub:{},lang:STATE.lang,gift:null};paintBalance();renderLogin();}
 
 /* ---------- экран открытия подарка ---------- */
 function giftCardHTML(state,deadline){
@@ -1719,6 +1824,7 @@ async function refresh(){
   var fresh=((plans&&plans.plans)||[]).concat(((plans&&plans.traffic)||[]).filter(function(p){return !webStarsOnly((p.durations||[])[0]);}));
   var extra=(STATE.plans||[]).filter(function(p){return p.link&&!fresh.some(function(q){return q.code===p.code;});});
   STATE.me=me;STATE.menu=menu||{};STATE.sub=sub||{};STATE.plans=fresh.concat(extra);STATE.plansNotice=(plans&&plans.notice)||'';
+  STATE.gift=(plans&&plans.gift)||null;
   STATE.balanceK=me.balance_kopecks||0;STATE.methods=menu.pay_methods||[];STATE.me_name=me.name||'';STATE.me_email=me.email||'';
   if(me.lang&&L[me.lang])STATE.lang=me.lang;
   try{STATE.ap=await api('/api/miniapp/autopay');}catch(e){STATE.ap=null;}
