@@ -1226,15 +1226,15 @@ SCREENS.uinv=async function(a){
     try{a.d=await api('/api/miniapp/invites');}catch(e){if(e.denied){renderDenied(e.message);return;}a.d={error:e.message||T('loading_fail')};}
     if(!CUR||CUR.arg!==a)return;}
   var d=a.d,lt=d.lock_message||T('uinv_lock'),invs=d.invites||[];
+  if(d.not_created){
+    view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('uinv_not_created'))+'</div><div class="hint">'+esc(lt)+'</div>'+
+      '<div class="stack" style="margin-top:14px"><button class="btn" onclick="go(\'uinv\',{},{replace:true})">'+IC.users+esc(T('uinv_mine'))+'</button>'+
+      '<button class="btn sec" onclick="openPlans()">'+IC.tag+esc(T('uinv_plans'))+'</button></div>');
+    return;
+  }
   if(!d.allowed){
     view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('ref'))+'</div><div class="hint">'+esc(T('uinv_lead'))+'</div>'+
       '<div class="card empty">'+esc(d.error||T('uinv_off'))+'</div>');
-    return;
-  }
-  if(d.not_created){
-    view(backBtn()+'<div class="h1" style="margin-top:8px">'+esc(T('uinv_not_created'))+'</div><div class="hint">'+esc(lt)+'</div>'+
-      '<div class="stack" style="margin-top:14px"><button class="btn" onclick="navTo(\'uinv\')">'+IC.users+esc(T('uinv_mine'))+'</button>'+
-      '<button class="btn sec" onclick="openPlans()">'+IC.tag+esc(T('uinv_plans'))+'</button></div>');
     return;
   }
   if(d.locked){

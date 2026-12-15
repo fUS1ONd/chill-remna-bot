@@ -35,4 +35,17 @@ func TestInviteLockBothThemes(t *testing.T) {
 			t.Errorf("%s: старая кнопка создания не закрыта ограничением", name)
 		}
 	}
+	// В minimal возврат к списку со старой кнопки заменяет текущий экран, а не
+	// сбрасывает стек: иначе на мобильном пропадает «Назад».
+	raw, err := miniStaticFS.ReadFile("miniapp_static/minimal.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	minimal := string(raw)
+	if !strings.Contains(minimal, `go(\'uinv\',{},{replace:true})`) {
+		t.Error("minimal.html: возврат к приглашениям теряет стек назад")
+	}
+	if strings.Index(minimal, "if(d.not_created)") > strings.Index(minimal, "if(!d.allowed)") {
+		t.Error("minimal.html: отказ старой кнопки должен проверяться раньше общего запрета")
+	}
 }
