@@ -83,6 +83,8 @@ type fakeMsg struct {
 	cbData []string
 	// lastKB — ряды кнопок последнего сообщения с клавиатурой.
 	lastKB [][]models.InlineKeyboardButton
+	// fileErr — чем Telegram ответит SendFile (TXT-документ подарков).
+	fileErr error
 	// failBanner — картинка (file_id/ссылка), на которой SendBanner отвечает
 	// отказом; failAllBanners — отказ на любой картинке.
 	failBanner     string
@@ -230,6 +232,9 @@ func (f *fakeMsg) AnswerCallbackText(_ context.Context, _ string, text string) {
 func (f *fakeMsg) SendFile(_ context.Context, chatID int64, name string, data []byte, caption string, rows [][]models.InlineKeyboardButton) (int, error) {
 	if f.forbidden != nil && f.forbidden[chatID] {
 		return 0, bot.ErrorForbidden
+	}
+	if f.fileErr != nil {
+		return 0, f.fileErr
 	}
 	f.recordKB(rows)
 	f.mu.Lock()
