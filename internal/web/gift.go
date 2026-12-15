@@ -18,13 +18,16 @@ type GiftPreviewDTO struct {
 
 // GiftActivateDTO — ответ попытки активации подарка из веб-кабинета.
 type GiftActivateDTO struct {
-	State    string `json:"state,omitempty"`
+	State string `json:"state,omitempty"`
+	// Outcome — исход общей операции активации (GiftOutcome*/GiftCheck* или
+	// состояние подарка). По нему кабинет выбирает экран результата.
+	Outcome  string `json:"outcome,omitempty"`
 	Deadline string `json:"deadline,omitempty"`
+	// Until — дата окончания подарочной подписки по Москве, как Deadline.
+	Until string `json:"until,omitempty"`
 	// Verified — почта аккаунта подтверждена (условие веб-активации).
-	Verified bool `json:"verified,omitempty"`
-	// Pending — проверка пройдена, но выдача VPN относится к тикету 08.
-	Pending bool   `json:"pending,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Verified bool   `json:"verified,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // handleCabinetGift отдаёт состояние подарка по ?inv=<код>. Ручка публичная:

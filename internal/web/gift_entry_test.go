@@ -112,7 +112,7 @@ func TestGiftEntryEndpointsAndGates(t *testing.T) {
 	}
 
 	// Необходимый путь входа и подтверждения открыт без Доступа.
-	f.giftActivateResp = GiftActivateDTO{State: "available", Deadline: "14 января 2027, 18:00 МСК", Verified: true, Pending: true}
+	f.giftActivateResp = GiftActivateDTO{State: "available", Deadline: "14 января 2027, 18:00 МСК", Verified: true}
 	for i, st := range []struct{ method, path, body string }{
 		{http.MethodGet, "/api/cabinet/account", ""},
 		{http.MethodPost, "/api/cabinet/email/verify/send", "{}"},

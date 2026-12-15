@@ -251,7 +251,7 @@ func TestGiftWebEntry_NewAccountWithoutTelegram(t *testing.T) {
 
 	// Неподтверждённая почта не позволяет активировать.
 	dto := a.CabinetGiftActivate(ctx, id, code)
-	if dto.Error == "" || dto.Verified || dto.Pending {
+	if dto.Error == "" || dto.Verified {
 		t.Fatalf("активация с неподтверждённой почтой: %+v", dto)
 	}
 	assertGiftUntouched(t, fs, code)
@@ -286,10 +286,11 @@ func TestGiftWebEntry_NewAccountWithoutTelegram(t *testing.T) {
 		t.Fatal("после подтверждения почты ограниченный путь закрылся")
 	}
 
-	// После подтверждённой почты активация доходит до выдачи (тикет 08) и
-	// подарок в этом тикете не расходуется и не выдаёт Доступ.
+	// После подтверждённой почты активация доходит до общей операции выдачи;
+	// без панели она не может выдать VPN и не расходует подарок.
 	dto = a.CabinetGiftActivate(ctx, id, code)
-	if dto.Error != "" || !dto.Verified || !dto.Pending || dto.State != model.GiftStatusAvailable {
+	if dto.Error != "" || !dto.Verified || dto.State != model.GiftStatusAvailable ||
+		dto.Outcome != GiftCheckRetry {
 		t.Fatalf("активация после подтверждения почты: %+v", dto)
 	}
 	assertGiftUntouched(t, fs, code)
@@ -360,7 +361,8 @@ func TestGiftWebEntry_ExistingAccountWithAccessKeepsRights(t *testing.T) {
 		t.Fatalf("вход существующего пользователя: %v", err)
 	}
 	dto := a.CabinetGiftActivate(ctx, id, code)
-	if dto.Error != "" || !dto.Verified || !dto.Pending {
+	if dto.Error != "" || !dto.Verified || dto.State != model.GiftStatusAvailable ||
+		dto.Outcome != GiftCheckRetry {
 		t.Fatalf("активация существующим пользователем: %+v", dto)
 	}
 	after, _ := fs.GetUser(ctx, id)
@@ -434,7 +436,7 @@ func TestGiftWebEntry_GiftChangesDuringLoginShowActualState(t *testing.T) {
 			t.Fatalf("%s: предпросмотр после изменения: %+v, ждали %s", c.code, got, c.want)
 		}
 		dto := a.CabinetGiftActivate(ctx, id, c.code)
-		if dto.State != c.want || dto.Pending {
+		if dto.State != c.want || dto.Outcome != c.want {
 			t.Fatalf("%s: активация после изменения: %+v, ждали состояние %s", c.code, dto, c.want)
 		}
 		assertNoAccess(t, a, fs, id, "после изменения подарка "+c.code)
@@ -477,7 +479,8 @@ func TestGiftWebEntry_TelegramAccountInCabinet(t *testing.T) {
 		t.Fatalf("состояние Telegram-аккаунта: %+v", acct)
 	}
 	dto := a.CabinetGiftActivate(ctx, tgID, code)
-	if dto.Error != "" || !dto.Verified || !dto.Pending || dto.State != model.GiftStatusAvailable {
+	if dto.Error != "" || !dto.Verified || dto.State != model.GiftStatusAvailable ||
+		dto.Outcome != GiftCheckRetry {
 		t.Fatalf("активация Telegram-пользователем кабинета: %+v", dto)
 	}
 	assertGiftUntouched(t, fs, code)
@@ -495,7 +498,7 @@ func TestGiftWebEntry_TelegramAccountInCabinet(t *testing.T) {
 		t.Fatal(err)
 	}
 	dto = a.CabinetGiftActivate(ctx, boundID, code)
-	if dto.Error == "" || dto.Pending {
+	if dto.Error == "" {
 		t.Fatalf("привязанный неподтверждённый адрес прошёл активацию: %+v", dto)
 	}
 	assertGiftUntouched(t, fs, code)
@@ -746,7 +749,7 @@ func TestGiftWebEntry_ActivationHTTPRequiresVerifiedEmail(t *testing.T) {
 	}
 	_, act := giftHTTPJSON(t, http.MethodPost, base+"/api/cabinet/gift/activate", token,
 		fmt.Sprintf(`{"code":"%s"}`, code), http.StatusOK)
-	if act["state"] != model.GiftStatusAvailable || act["verified"] != true || act["pending"] != true {
+	if act["state"] != model.GiftStatusAvailable || act["verified"] != true || act["outcome"] != GiftCheckRetry {
 		t.Fatalf("активация после подтверждения почты: %v", act)
 	}
 	assertGiftUntouched(t, fs, code)

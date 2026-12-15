@@ -156,9 +156,10 @@ func (a *App) GiftEntryAllowed(ctx context.Context, tgID int64) bool {
 	return u.GiftEntry && !u.Blocked && !u.WebDenied
 }
 
-// CabinetGiftActivate — попытка активации подарка из веб-кабинета. Проверяет
-// текущее состояние подарка и подтверждённую почту аккаунта; сама выдача VPN
-// относится к отдельному тикету 08, поэтому подарок здесь не расходуется.
+// CabinetGiftActivate — активация подарка из веб-кабинета поверх общей
+// операции ActivateGift. Сервер сам проверяет подтверждённую почту, заново
+// проверяет срок, право и историю и только по успешной выдаче расходует
+// подарок. Код в журналы не пишется.
 func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) web.GiftActivateDTO {
 	code = strings.ToLower(strings.TrimSpace(code))
 	if code == "" {
@@ -167,23 +168,6 @@ func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) 
 	if len(code) > 64 || a.store == nil {
 		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
 	}
-	if u, _ := a.store.GetUser(ctx, tgID); u != nil && (u.Blocked || u.WebDenied) {
-		return web.GiftActivateDTO{Error: "доступ ограничен"}
-	}
-	inv, err := a.store.GetInvite(ctx, code)
-	if err != nil {
-		// Код ссылки не логируем: это секрет.
-		a.log.Warn("gift activate: чтение приглашения", "err", err)
-		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
-	}
-	if inv == nil || !inv.Gift() {
-		return web.GiftActivateDTO{State: model.GiftStatusInvalid}
-	}
-	status := inv.GiftStatus(a.serverNow())
-	dto := web.GiftActivateDTO{State: status, Deadline: formatGiftDeadline(inv.ExpiresAt)}
-	if status != model.GiftStatusAvailable {
-		return dto
-	}
 	// Для почтового аккаунта веб-активация требует подтверждённой почты:
 	// одного входа или открытия ссылки недостаточно. Личность Telegram-аккаунта
 	// подтверждена Telegram, и почта ему для этого не нужна.
@@ -191,8 +175,27 @@ func (a *App) CabinetGiftActivate(ctx context.Context, tgID int64, code string) 
 	if (wu != nil || tgID < 0) && (wu == nil || wu.VerifiedAt == "") {
 		return web.GiftActivateDTO{Error: "подтвердите почту"}
 	}
-	dto.Verified = true
-	dto.Pending = true
+	res := a.ActivateGift(ctx, tgID, code)
+	dto := web.GiftActivateDTO{
+		Deadline: res.Deadline,
+		Outcome:  res.Outcome,
+		Verified: true,
+	}
+	switch res.Outcome {
+	case GiftOutcomeActivated:
+		dto.State = model.GiftStatusActivated
+		dto.Until = formatGiftDeadline(res.ExpireAt)
+	case GiftOutcomeAlreadyOwn:
+		dto.State = model.GiftStatusActivated
+		dto.Until = formatGiftDeadline(res.ExpireAt)
+	case GiftOutcomeChecking:
+		dto.State = model.GiftStatusChecking
+	case GiftOutcomeSquadUnavailable, GiftOutcomeRefused,
+		GiftCheckTrial, GiftCheckSubscribed, GiftCheckBlocked, GiftCheckRetry:
+		dto.State = model.GiftStatusAvailable
+	default:
+		dto.State = res.Outcome
+	}
 	return dto
 }
 
